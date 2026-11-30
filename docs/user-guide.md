@@ -99,6 +99,11 @@ The option `--socket <path>`, placed first on the command line, uses another soc
 | `arcade kill-session [-t <session>]` | Close a session |
 | `arcade upgrade [--force] [--restart] [<program>]` | Make the running daemon continue as a newer `arcade` (the program you ran, or the file you give) without ending any session or program (see 5.13) |
 | `arcade kill-server` | Stop the daemon and every session |
+| `arcade list-panes [-s <session>] [-t <window>] [--json]` | One line per pane, with tab separated fields: pane number (the one `arcade notify list` prints), session, window number, window name, position in the window, size, title, the program in the foreground, and `*` for the pane in focus of its window. `-s` and `-t` narrow it down; `--json` is for scripts. It only reads (section 5.16) |
+| `arcade send-keys [-t <pane>] [-l \| -H \| --paste] [-N <times>] [--stdin] <key or text>...` | Type into a pane the way the keyboard does: key names (`Enter`, `Tab`, `Escape`, `Up`, `F5`, `C-c`, `M-x`, `S-Tab`, in any case, also `ctrl+c`) or text. Section 5.16 |
+| `arcade capture-pane [-t <pane>] [-p] [-S <line>] [-E <line>] [-J] [-N] [-e] [-a]` | Print the text of a pane: the screen and the history, also of a window that is not shown and of a session nobody is attached to. Section 5.16 |
+| `arcade wait-for [-S \| -L \| -U] <channel>` | Wait for a signal on a channel, send one (`-S`), take a lock (`-L`) or let it go (`-U`), as `tmux wait-for` does. Section 5.16 |
+| `arcade wait [-t <pane>] <condition> [--timeout <time>] [--follow] [--fresh] [--ready]` | Wait until a pane does something, then exit 0: `--output <regex>`, `--screen <regex>`, `--notify [<class>]`, `--idle <time>` or `--exit`. Section 5.16 |
 | `arcade notify list [--json]` | Print the notifications that wait, one per line: session, window number and name, pane, class, source, time waited, message (nothing, and exit 0, when none wait; `--json` for scripts). It only reads (section 5.9) |
 | `arcade run <command> [<argument>...]` | Run a named command (for example `session.detach`), meant for scripts. `arcade run session.new [<name>]` makes a session in the directory of the pane it is run from (a script with no pane: the directory of the session in use) and, when run inside an Arcade pane, switches that screen to it, as `arcade new` does; from a script outside Arcade it only makes it |
 | `arcade config check [--host kitty\|legacy] [<file>]` | Check a configuration file and list its errors, then the bindings that cannot work on the terminal (see 5.11), without a daemon |
@@ -567,6 +572,44 @@ PS0='\e]133;C\a'
 ```
 
 Check it with `printf` or just try it: run a command, enter copy mode (prefix, then `[`) and press `O`: the output of the command is selected. Both snippets are run by Arcade's own tests (zsh and bash) against a pane, so they are known to give the marks Arcade reads.
+
+**5.16 Driving a pane from a script: `list-panes`, `send-keys`, `capture-pane`, `wait-for` and `wait`.** These are for scripts and for programs that run other programs; they add no key and no setting. They talk to the daemon only through its own socket: no network port is opened and no file is written.
+
+*Which pane.* `-t` takes a pane number (`147` or `%147`, the number `arcade list-panes` and `arcade notify list` print), `<session>:<window>` (the pane in focus of that window; the window is its number or its name) or `<session>:<window>.<position>` (the position counted from 0, as `list-panes` says). Without `-t`, the command acts on the pane it runs in (the variable `ARCADE_PANE`), and only when `ARCADE` names the same socket; outside a pane it stops with an error, it never guesses. A name that matches nothing, or several windows, is an error.
+
+*`send-keys`.* Words that are key names are keys, every other word is text; several words are sent one after the other, with no space added (give the space as `Space`, or use `-l` with one word). A key is encoded with the same code as a key you type, for the form the program in the pane asked for (application cursor keys, the kitty keyboard flags), so `Enter`, `Up` and `C-c` give the same bytes as the real keys. `-l` sends every word as text, as it is. `-H` takes bytes in hexadecimal (`-H 1b 5b 41`); a byte string that is not valid UTF-8 text or holds a control character of `U+0080` to `U+009F` is refused. `--paste` sends the words as one paste: wrapped in the paste markers only when the program turned bracketed paste on, and a text that holds a marker cannot close the paste early (the markers are taken out of it). `-N <times>` repeats everything. `--stdin` (with `-l` or `--paste`) takes the text from the standard input. What is sent goes through the same filter as typed keys (section 5.14) and is counted by the key capture, and it counts as typing (a notification that waits for you is taken away). A mistake, such as the key name `C-Foo`, is an error and nothing at all is sent. A command sends at most 4 MiB. What does not fit in the pane's input at once waits, in order, until the program reads it; the command ends when the last byte is in, the daemon stays quick for everyone else, and two commands sent at the same time are never mixed (each goes in as a whole, one after the other). A pane in copy mode receives the keys all the same. When the command ends, a `capture-pane` of the same pane sees everything that was received.
+
+*`capture-pane`.* Prints what the daemon holds of the pane. `-p` is there for the habit of tmux and changes nothing: the text always goes to the standard output. Lines are cut at their last character: trailing spaces, and empty lines at the bottom of the screen, are dropped (`-N` keeps the spaces the program wrote). `-J` joins the lines that were wrapped. `-S` and `-E` pick the first and last line: 0 is the first line of the screen, negative numbers go into the history (`-S -50`), `-S -` is the start of the history and `-E -` the end of the screen; the default is the screen. `-e` writes the style as escape sequences (colours, bold...; every line starts from the plain style). `-a` reads the screen behind the alternate screen of a program such as `vim` (an error when there is none). A wide character or an emoji comes out once.
+
+*`wait-for`.* As in tmux: `wait-for <channel>` waits until another command runs `wait-for -S <channel>`, which lets every command that waits go. A signal that finds nobody waiting is kept once for the next wait. `-L` takes the lock of the channel or waits for it, `-U` lets it go (to the command that waited longest). The lock belongs to the channel, not to the command. A channel name is at most 128 bytes, and at most 256 channels exist at once.
+
+*`wait`.* Waits until the pane does one thing, and exits 0:
+
+| Condition | It ends when | It prints |
+|---|---|---|
+| `--output <regex>` | a line that matches is printed by the program, after the command began | that line, without the colours |
+| `--screen <regex>` | the text on the screen matches (it is looked at once at the start too; with `--fresh` it must stop matching first, so that what was there before does not count) | the line that matched |
+| `--notify [<class>]` | a notification comes to the pane (of that class, `info`, `input`, `approval` or `error`, or any) | `<class>`, a tab, and the text |
+| `--idle <time>` | the pane has printed nothing for that long | nothing |
+| `--exit` | the program in the pane ends | its exit code (129 when the pane was closed under it) |
+
+`--timeout <time>` gives up after that long. `--follow` (with `--output` or `--notify`) does not stop at the first match: every match is printed until the timeout, Ctrl+C, or the end of the pane. A time is `250ms`, `3s`, `1.5s`, `2m`, `1h` or `1d` (a bare number is seconds), at most 7 days. The patterns are regular expressions of the Rust `regex` kind, matched line by line (`--output`) or on the lines of the screen (`--screen`); the time they take is linear in the text, so no pattern can make the daemon spin; a pattern is at most 4096 bytes and must compile to less than 1 MiB.
+
+How it ends is told by the exit code, always with a message on the error output: `0` the condition came true; `1` an error (a bad pattern, no such pane, too many waits); `2` the command was not understood; `3` the pane closed before the condition came true; `4` the daemon stopped (`arcade kill-server`) or went away; `5` the daemon replaced its program (`arcade upgrade`) and the wait did not carry over, so run it again; `124` the time ran out. A wait on `--exit` that sees the pane close answers 0 and prints the code.
+
+*Combining `wait` and `send-keys` without missing the answer.* An answer can come before a `wait` that is started after the `send-keys` is registered, so register first: start `arcade wait ... --ready` in the background, read the line `ready` it prints on its error output (that is when the daemon holds the wait, and nothing the pane prints from then on is missed), and only then run `send-keys`. `--output` sees only lines the program printed after that moment, so an old answer on the screen is not taken for a new one; `--screen --fresh` is the same for what is shown.
+
+```sh
+pane=$(arcade list-panes -s work | awk -F'\t' '$5 == 0 {print $1; exit}')
+ready=$(mktemp -u) && mkfifo "$ready"
+arcade wait -t "$pane" --output '^done: ' --timeout 2m --ready 2> "$ready" &
+read -r _ < "$ready"                          # the wait is registered
+arcade send-keys -t "$pane" -l 'make test; echo done: $?' && arcade send-keys -t "$pane" Enter
+wait %1 && arcade capture-pane -t "$pane" -S -20
+rm -f "$ready"
+```
+
+*Limits.* At most 256 commands wait at once (waits on panes and on channels together): the next one is refused with exit 1. For `--output` a line is looked at up to its first 16 KiB; the rest of a longer line is not kept (a program that prints a gigabyte with no line break costs the daemon no more memory than one line, and the line is matched once, on its start). A wait costs the pane nothing it can measure (decision 045 has the benchmark) and the daemon does not wake up while nothing happens. A wait is dropped the moment its command ends, is killed or loses its connection, and when its pane, window or session closes. A command that is not read fast enough (`--follow` into a pipe nobody reads) is ended with an error when more than 4 MiB wait for it.
 
 ## 6. Not built yet
 
