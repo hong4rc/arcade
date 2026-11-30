@@ -107,6 +107,9 @@ commands:
   pipe-pane [-t <pane>] [-o] [<shell command>]
                                   send a copy of everything the pane prints to a command
                                   (-o: turn it off if it is on); no command stops it
+  popup [-t <pane>] [-w <width>] [-h <height>] [-x <col>] [-y <row>] [-d <dir>] [-T <title>] [-E] [-P] [<command>...]
+                                  a floating pane over the window, which takes the keys and the mouse;
+                                  -w and -h are cells or a percentage (50% each); -E closes it when the
                                   command ends, else it stays only when the command failed; -P prints
                                   its pane number; close it with the prefix and P
   list-buffers [--json]           the buffers, newest first: name, bytes and the start of the text
@@ -284,6 +287,7 @@ fn run(mut args: Vec<String>) -> u8 {
         "respawn-pane" => script_tools::respawn_pane(&options.socket, rest),
         "respawn-window" => script_tools::respawn_window(&options.socket, rest),
         "pipe-pane" => script_tools::pipe_pane(&options.socket, rest),
+        "popup" => script_tools::popup(&options.socket, rest),
         "list-buffers" => script_tools::list_buffers(&options.socket, rest),
         "show-buffer" => script_tools::show_buffer(&options.socket, rest),
         "set-buffer" => script_tools::set_buffer(&options.socket, rest),

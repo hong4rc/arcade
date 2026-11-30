@@ -30,6 +30,7 @@ mod notice_marks;
 mod numbers;
 mod panes;
 mod picker;
+mod popup;
 mod position;
 mod progress;
 mod prompts;

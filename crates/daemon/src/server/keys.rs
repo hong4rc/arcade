@@ -178,7 +178,7 @@ fn typed_text(key: Key, raw: &[u8]) -> Option<&str> {
 impl Server {
     /// Keyboard bytes from a client, read as keys.
     pub(super) fn handle_input(&mut self, session_id: u64, bytes: &[u8]) {
-        if let Some(pane) = self.focus_pane_of(session_id)
+        if let Some(pane) = self.input_pane_of(session_id)
             && let Some(capture) = self.panes.get_mut(&pane).and_then(|p| p.capture.as_mut())
         {
             capture.record(crate::capture::Direction::Host, bytes);
@@ -216,7 +216,7 @@ impl Server {
                     {
                         continue;
                     }
-                    if let Some(pane) = self.focus_pane_of(session_id) {
+                    if let Some(pane) = self.input_pane_of(session_id) {
                         let flags = self
                             .panes
                             .get(&pane)
@@ -284,7 +284,7 @@ impl Server {
 
     /// The focused pane shows copy mode, so keys are for copy mode and not for its program.
     fn focus_in_copy_mode(&self, session_id: u64) -> bool {
-        self.focus_pane_of(session_id)
+        self.input_pane_of(session_id)
             .and_then(|p| self.panes.get(&p))
             .is_some_and(|p| p.copy.is_some())
     }
@@ -423,7 +423,7 @@ impl Server {
             self.prompt_key(session_id, key, raw);
             return;
         }
-        let Some(pane) = self.focus_pane_of(session_id) else {
+        let Some(pane) = self.input_pane_of(session_id) else {
             return;
         };
         let locked = self
@@ -470,7 +470,7 @@ impl Server {
         original: Key,
         raw: &[u8],
     ) -> bool {
-        let Some(pane) = self.focus_pane_of(session_id) else {
+        let Some(pane) = self.input_pane_of(session_id) else {
             return true;
         };
         let prefix = keymap::normalize(self.config.keys.prefix);
@@ -619,6 +619,23 @@ impl Server {
     /// Run what a key is bound to. Closing a pane asks first and renaming asks for the name;
     /// an error shows on the status bar.
     pub(super) fn run_binding(&mut self, session_id: u64, binding: &Binding) {
+        // The panes under a popup are not reached by the keys while it stands.
+        let name = binding.command.as_str();
+        if (name.starts_with("pane.")
+            || name.starts_with("copy.")
+            || name.starts_with("window.layout")
+            || name == "window.move")
+            && self
+                .sessions
+                .get(&session_id)
+                .is_some_and(|s| s.current_window().popup.is_some())
+        {
+            self.set_error(
+                session_id,
+                "a popup is open: close it first (prefix, then P, or popup.close)",
+            );
+            return;
+        }
         let Some(pane) = self.focus_pane_of(session_id) else {
             return;
         };
@@ -856,7 +873,7 @@ impl Server {
         if self.focus_in_copy_mode(session_id) {
             return;
         }
-        if let Some(pane) = self.focus_pane_of(session_id) {
+        if let Some(pane) = self.input_pane_of(session_id) {
             self.send_paste_to_pane(pane, text);
         }
     }

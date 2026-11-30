@@ -147,7 +147,9 @@ impl Server {
     /// `arcade list-panes`: one line per pane, with tab separated fields: pane number, session,
     /// window number, window name, position in the window, column, row, columns, rows, title,
     /// the program in the foreground, whether the pane is in focus in its window (1 or 0), and
-    /// whether its window is the one the session shows (1 or 0). The fields `session=` and
+    /// whether its window is the one the session shows (1 or 0), whether its program ended and
+    /// the pane stayed (empty when it runs, else the code it ended with, or `?`), and whether the
+    /// pane is a popup (1 or 0). The fields `session=` and
     /// `window=` (a `-t` of a window) narrow it down.
     pub(super) fn pane_list(&self, args: &[String]) -> Result<String, String> {
         let f = fields(args);
@@ -169,7 +171,17 @@ impl Server {
                 {
                     continue;
                 }
-                for (position, (pane_id, rect)) in window.layout.rects().into_iter().enumerate() {
+                let mut entries: Vec<(PaneId, Rect, bool)> = window
+                    .layout
+                    .rects()
+                    .into_iter()
+                    .map(|(pane, rect)| (pane, rect, false))
+                    .collect();
+                // A popup is listed after the panes of the layout, at its place in the window.
+                if let Some(popup) = &window.popup {
+                    entries.push((popup.pane, popup.inner(window.layout.area()), true));
+                }
+                for (position, (pane_id, rect, is_popup)) in entries.into_iter().enumerate() {
                     let Some(pane) = self.panes.get(&pane_id) else {
                         continue;
                     };
@@ -181,7 +193,7 @@ impl Server {
                         (true, None) => "?".to_string(),
                     };
                     out.push_str(&format!(
-                        "{pane_id}\t{}\t{}\t{}\t{position}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{dead}\t0\n",
+                        "{pane_id}\t{}\t{}\t{}\t{position}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{dead}\t{}\n",
                         plain(&session.name),
                         window.number,
                         plain(&window.name),
@@ -191,8 +203,9 @@ impl Server {
                         pane.term.rows(),
                         plain(pane.title.as_deref().unwrap_or("")),
                         plain(&program),
-                        u8::from(window.focus == pane_id),
+                        u8::from(window.focus == pane_id && !is_popup),
                         u8::from(session.current == window.id),
+                        u8::from(is_popup),
                     ));
                 }
             }

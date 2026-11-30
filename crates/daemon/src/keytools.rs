@@ -317,6 +317,65 @@ mod tests {
         assert!(line.ends_with("default"), "{line}");
     }
 
+    /// The keys of the prefix table that run `command`, as typed, from the default tables of a
+    /// configuration file.
+    fn prefix_keys_of(config: &Config, command: &str) -> Vec<String> {
+        let prefix = listing(config)
+            .into_iter()
+            .find(|(n, _)| *n == TableName::Prefix)
+            .unwrap()
+            .1;
+        prefix
+            .iter()
+            .filter(|e| e.binding.command == command)
+            .map(|e| typed_name(e.key))
+            .collect()
+    }
+
+    #[test]
+    fn the_new_prefix_keys_are_free_for_either_set_of_movement_keys_and_the_popup_has_no_key_to_open()
+     {
+        for file in ["", "[keys]\nnav = \"hnei\"\n"] {
+            let config = parse(file);
+            for (command, key) in [
+                ("pane.display-numbers", "Q"),
+                ("buffer.list", "b"),
+                ("popup.close", "P"),
+            ] {
+                assert_eq!(
+                    prefix_keys_of(&config, command),
+                    [key],
+                    "{command} {file:?}"
+                );
+            }
+            // Every default key of the prefix table is used by one command only.
+            let prefix = listing(&config)
+                .into_iter()
+                .find(|(n, _)| *n == TableName::Prefix)
+                .unwrap()
+                .1;
+            let mut keys: Vec<String> = prefix.iter().map(|e| typed_name(e.key)).collect();
+            let count = keys.len();
+            keys.sort();
+            keys.dedup();
+            assert_eq!(keys.len(), count, "{file:?}");
+            assert!(prefix_keys_of(&config, "popup.open").is_empty(), "{file:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_can_be_bound_to_open_a_popup_with_its_command_and_the_words_go_with_it() {
+        let config = parse("[keys.prefix]\n\"p\" = \"popup.open htop -d 2\"\n");
+        assert_eq!(prefix_keys_of(&config, "popup.open"), ["p"]);
+        assert_eq!(
+            crate::commands::parse("popup.open", &["htop".to_string(), "-d".to_string()]),
+            Ok(crate::commands::Command::PopupOpen(vec![
+                "htop".to_string(),
+                "-d".to_string()
+            ]))
+        );
+    }
+
     #[test]
     fn the_default_tables_are_listed_with_their_source_and_a_stable_order() {
         let config = Config::default();

@@ -1374,3 +1374,29 @@ fn the_buffers_with_their_names_and_order_are_there_after_an_upgrade() {
         "{after}"
     );
 }
+
+/// A popup is not carried over: it goes at the upgrade, and the window under it is as it was.
+#[test]
+fn a_popup_ends_at_an_upgrade_and_the_window_goes_on() {
+    let env = Env::new();
+    let new = env.copy_of_program("arcade-new");
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh", "-c", "sleep 600"])
+            .status
+            .success()
+    );
+    let listing = env.plain(&["list-panes"]);
+    let pane = text(&listing).split('\t').next().unwrap().to_string();
+    let made = env.plain(&["popup", "-P", "-t", &pane, "sleep", "600"]);
+    assert!(made.status.success(), "{}", text(&made));
+    assert_eq!(text(&env.plain(&["list-panes"])).lines().count(), 2);
+    let upgraded = env.upgrade_to(&new);
+    assert!(upgraded.status.success(), "{}", text(&upgraded));
+    assert!(env.replaced(), "{}", env.log());
+    let after = text(&env.plain(&["list-panes"]));
+    assert_eq!(after.lines().count(), 1, "{after}");
+    assert!(after.starts_with(&format!("{pane}\t")), "{after}");
+    // A popup can be made again over it.
+    let again = env.plain(&["popup", "-P", "-t", &pane, "sleep", "600"]);
+    assert!(again.status.success(), "{}", text(&again));
+}

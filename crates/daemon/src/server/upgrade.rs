@@ -347,6 +347,9 @@ impl Server {
 
     /// Everything the new program needs. `requester` is the client waiting for the answer.
     fn snapshot(&mut self, requester: Option<u64>) -> Snapshot {
+        // A popup is not carried over an upgrade: its pane is in no layout, and it is there only
+        // while someone looks at it.
+        self.close_all_popups();
         let mut sessions: Vec<_> = self.sessions.values().collect();
         sessions.sort_by_key(|s| s.id);
         let sessions = sessions
@@ -677,6 +680,7 @@ impl Server {
                     arrangement: w
                         .arrangement
                         .and_then(crate::layout::Arrangement::from_number),
+                    popup: None,
                 })
                 .collect::<Vec<_>>();
             built.windows += windows.len();

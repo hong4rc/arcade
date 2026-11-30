@@ -371,7 +371,12 @@ impl Server {
         }
         let mut dirty = false;
         let mut heavy = false;
-        for (pane_id, _) in s.current_window().visible_rects() {
+        for (pane_id, _) in s
+            .current_window()
+            .visible_rects()
+            .into_iter()
+            .chain(self.popup_rooms(s))
+        {
             if let Some(pane) = self.panes.get(&pane_id)
                 && pane.wants_frame()
             {
@@ -431,8 +436,22 @@ impl Server {
         if let Some(window) = stale {
             self.apply_window_sizes(session_id, window);
         }
+        self.sync_popup_size(session_id);
         self.refresh_tree(session_id);
         self.settle_notices(session_id);
+        // A popup over the window shown: the room its pane takes on the screen and its frame.
+        let popup_rooms = self
+            .sessions
+            .get(&session_id)
+            .and_then(|s| self.popup_rooms(s));
+        let popup_frame = self.sessions.get(&session_id).and_then(|s| {
+            let window = s.current_window();
+            let origin = window_origin(s.rows, status_position);
+            window
+                .popup
+                .as_ref()
+                .map(|p| p.frame(window.layout.area(), origin))
+        });
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return;
         };
@@ -448,6 +467,7 @@ impl Server {
             .collect();
         let panes_dirty = visible
             .iter()
+            .chain(popup_rooms.iter())
             .any(|(p, _)| self.panes.get(p).is_some_and(Pane::wants_frame));
         if !(panes_dirty
             || session.need_full
@@ -756,6 +776,28 @@ impl Server {
             session.bar_blink_dim = blink_dim;
             session.bar_number_phase = number_phase;
         }
+        // A popup is drawn over the panes on every update: its pane is blitted whole, so what a
+        // pane under it drew in the meantime is covered again.
+        if !blink_only && let Some((pane_id, rect)) = popup_rooms {
+            if let Some(pane) = self.panes.get_mut(&pane_id) {
+                match pane.term.snapshot(true) {
+                    Ok(frame) => {
+                        pane.last_cursor = frame.cursor;
+                        pane.dirty = false;
+                        session.screen.blit(rect, frame);
+                    }
+                    Err(e) => {
+                        pane.exit_note = Some(format!("[{e}]"));
+                        pane.remain = Remain::Never;
+                        pty::signal_group(pane.pid, libc::SIGKILL);
+                        failed.push(pane_id);
+                    }
+                }
+            }
+            for (x, y, rows) in popup_frame.iter().flatten() {
+                session.screen.overlay(*x, *y, rows);
+            }
+        }
         // The floating list is drawn over everything on every update.
         let picker_open = session.picker.is_some() || session.tree.is_some();
         let list_keys = crate::keymap::ListKeys::new(&self.keymap.list);
@@ -794,7 +836,12 @@ impl Server {
         } else {
             cursor_override
         };
-        let cursor = match (cursor_override, focus_rect.zip(self.panes.get(&focus))) {
+        // What is typed goes to the popup when there is one, and so does the cursor.
+        let (input, input_rect) = match popup_rooms {
+            Some((pane, rect)) => (pane, Some(rect)),
+            None => (focus, focus_rect),
+        };
+        let cursor = match (cursor_override, input_rect.zip(self.panes.get(&input))) {
             (Some(_), _) if picker_open => arcade_term::Cursor {
                 x: 0,
                 y: 0,
@@ -837,7 +884,7 @@ impl Server {
                 blinking: false,
             },
         };
-        let modes = self.panes.get(&focus).map_or_else(
+        let modes = self.panes.get(&input).map_or_else(
             || HostModes {
                 mouse: true,
                 ..HostModes::default()

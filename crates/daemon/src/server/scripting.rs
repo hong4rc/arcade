@@ -512,11 +512,6 @@ impl Server {
                 }
                 self.pipe_pane(ctx.pane, &command, f.contains_key("only"))
             }
-            "script.display" => {
-                let ctx = self.pane_target(&f)?;
-                let text = f.get("format").ok_or("no format given")?;
-                self.expand_format(ctx.pane, text)
-            }
             "script.list-buffers"
             | "script.show-buffer"
             | "script.set-buffer"
@@ -525,6 +520,15 @@ impl Server {
                 let target = f.get("target").ok_or("no target pane given")?;
                 s.resolve_target(target)
             }),
+            "script.popup" => {
+                let ctx = self.pane_target(&f)?;
+                self.script_popup(ctx, &f, words)
+            }
+            "script.display" => {
+                let ctx = self.pane_target(&f)?;
+                let text = f.get("format").ok_or("no format given")?;
+                self.expand_format(ctx.pane, text)
+            }
             other => Err(format!("unknown command: {other}")),
         }
     }

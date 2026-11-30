@@ -168,13 +168,20 @@ impl Server {
             return;
         }
         let origin = window_origin(session.rows, self.config.status_position);
+        // While a popup stands, the mouse is its: what is outside it is not reached, and a
+        // program in it that asked for the mouse gets the reports, as in a pane.
+        let popup_room = self.popup_rooms(session);
         let window = session.current_window();
         let window_id = window.id;
-        let hit = window
-            .visible_rects()
-            .into_iter()
-            .map(|(p, r)| (p, Rect::new(r.x, r.y + origin, r.w, r.h)))
-            .find(|(_, r)| r.contains(m.x, m.y));
+        let hit = match popup_room {
+            Some((pane, rect)) => rect.contains(m.x, m.y).then_some((pane, rect)),
+            None => window
+                .visible_rects()
+                .into_iter()
+                .map(|(p, r)| (p, Rect::new(r.x, r.y + origin, r.w, r.h)))
+                .find(|(_, r)| r.contains(m.x, m.y)),
+        };
+        let in_popup = popup_room.is_some();
         // A left press on a divider holds it (the cell where one divider ends on another belongs
         // to the one it ends on). It is Arcade's even when a program beside it asked for the
         // mouse: a divider is not part of a pane. Nothing is sent to a pane and no selection
@@ -182,6 +189,7 @@ impl Server {
         if matches!(m.kind, MouseKind::Press(0))
             && !locked
             && !window.zoomed
+            && !in_popup
             && m.y >= origin
             && let Some(handle) = window.layout.divider_at(m.x, m.y - origin)
         {
@@ -197,8 +205,8 @@ impl Server {
                     self.set_drag(session_id, None);
                     return;
                 };
-                let ours = !locked && self.arcade_takes_mouse(pane, m.mods);
-                if button == 0 && !locked {
+                let ours = !in_popup && !locked && self.arcade_takes_mouse(pane, m.mods);
+                if button == 0 && !locked && !in_popup {
                     self.focus_by_mouse(session_id, window_id, pane);
                 }
                 let from = (m.x - rect.x, m.y - rect.y);
@@ -236,14 +244,14 @@ impl Server {
             }
             MouseKind::Move => {
                 if let Some((pane, rect)) = hit
-                    && (locked || !self.arcade_takes_mouse(pane, m.mods))
+                    && (locked || in_popup || !self.arcade_takes_mouse(pane, m.mods))
                 {
                     self.forward_mouse(pane, m, (m.x - rect.x, m.y - rect.y));
                 }
             }
             MouseKind::Wheel(direction) => {
                 let Some((pane, rect)) = hit else { return };
-                if locked || !self.arcade_takes_mouse(pane, m.mods) {
+                if locked || in_popup || !self.arcade_takes_mouse(pane, m.mods) {
                     self.forward_mouse(pane, m, (m.x - rect.x, m.y - rect.y));
                 } else {
                     match direction {

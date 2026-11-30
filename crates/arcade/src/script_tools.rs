@@ -651,3 +651,51 @@ pub fn paste_buffer(socket: &Path, args: &[String]) -> u8 {
         Err(code) => code,
     }
 }
+
+/// `arcade popup [-t <pane>] [-w <width>] [-h <height>] [-x <column>] [-y <row>] [-d <directory>] [-T <title>] [-E] [-P] [<command>...]`:
+/// a floating pane over the window of the pane, which takes the keys and the mouse until it is
+/// closed. The width and height are cells or a percentage (50% each by default); the position is
+/// centred by default. It comes back at once; `-P` prints the number of the popup's pane.
+pub fn popup(socket: &Path, args: &[String]) -> u8 {
+    let parsed = match parse(
+        args,
+        &["-E", "-P"],
+        &["-t", "-w", "-h", "-x", "-y", "-d", "-T"],
+    ) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let pane = match target(socket, parsed.value("-t")) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    let mut request_args = vec![format!("target={pane}")];
+    for (flag, field) in [("-w", "width"), ("-h", "height"), ("-x", "x"), ("-y", "y")] {
+        if let Some(v) = parsed.value(flag) {
+            request_args.push(format!("{field}={v}"));
+        }
+    }
+    if let Some(dir) = parsed.value("-d") {
+        match absolute(dir) {
+            Ok(d) => request_args.push(format!("dir={d}")),
+            Err(e) => return fail(&e),
+        }
+    }
+    if let Some(title) = parsed.value("-T") {
+        request_args.push(format!("title={title}"));
+    }
+    if parsed.has("-E") {
+        request_args.push("close=1".to_string());
+    }
+    request_args.push("--".to_string());
+    request_args.extend(parsed.rest.iter().cloned());
+    match call(socket, "popup", request_args) {
+        Ok(text) => {
+            if parsed.has("-P") {
+                emit(format!("{text}\n").as_bytes());
+            }
+            0
+        }
+        Err(code) => code,
+    }
+}

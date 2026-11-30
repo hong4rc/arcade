@@ -177,6 +177,12 @@ impl Server {
                 // window is then too small to say anything about the sizes.
                 let (least_w, least_h) = w.layout.least_room();
                 let too_small = area.w < least_w || area.h < least_h;
+                if let Some(popup) = &w.popup {
+                    in_layouts.push(popup.pane);
+                    if !self.panes.contains_key(&popup.pane) {
+                        problems.push(format!("{at}: the popup's pane has no terminal"));
+                    }
+                }
                 for (pane, _) in &rects {
                     in_layouts.push(*pane);
                     if !self.panes.contains_key(pane) {
@@ -363,7 +369,9 @@ impl Server {
         self.sessions.values().find_map(|s| {
             s.windows
                 .iter()
-                .find(|w| w.layout.contains(pane))
+                .find(|w| {
+                    w.layout.contains(pane) || w.popup.as_ref().is_some_and(|p| p.pane == pane)
+                })
                 .map(|w| (s.id, w.id))
         })
     }
@@ -408,7 +416,6 @@ impl Server {
             Command::PaneZoom => self.zoom_pane(ctx),
             Command::PaneCopyInfo => self.copy_pane_info(ctx),
             Command::PaneDisplayNumbers => self.display_pane_numbers(ctx.session),
-            Command::BufferList => Ok(self.buffer_lines()),
             Command::PaneClose => {
                 if let Some(pane) = self.panes.get_mut(&ctx.pane) {
                     pane.exit_note = Some("closed".to_string());
@@ -486,6 +493,23 @@ impl Server {
             Command::KeysList => Ok(self.list_keys()),
             Command::NotificationNext => self.notification_next(ctx.session),
             Command::NotificationList => Ok(self.notification_lines()),
+            Command::BufferList => Ok(self.buffer_lines()),
+            Command::PopupClose => self.popup_close_command(ctx.session),
+            Command::PopupOpen(words) => self
+                .open_popup(
+                    ctx,
+                    super::popup::PopupSpec {
+                        command: words,
+                        directory: None,
+                        width: super::popup::DEFAULT_SIZE,
+                        height: super::popup::DEFAULT_SIZE,
+                        x: None,
+                        y: None,
+                        title: String::new(),
+                        close_always: false,
+                    },
+                )
+                .map(|_| String::new()),
             Command::NotificationClear => self.notification_clear_focused(ctx),
             Command::NotificationClearAll => Ok(self.notification_clear_all()),
             Command::Palette => Ok(self.list_commands()),
@@ -1185,6 +1209,7 @@ impl Server {
         source.key_state.prefix = keys::PrefixState::Idle;
         source.picker = None;
         source.tree = None;
+        self.close_session_popups(from);
         self.bind_client(client, target, cols, rows);
         Ok(String::new())
     }
@@ -1649,6 +1674,7 @@ impl Server {
                 last_focus: None,
                 zoomed: false,
                 arrangement: None,
+                popup: None,
             },
             ctx.window,
             base_index,
@@ -1864,6 +1890,7 @@ impl Server {
                 last_focus: None,
                 zoomed: false,
                 arrangement: None,
+                popup: None,
             },
             base_index,
             renumber,
@@ -1999,6 +2026,16 @@ impl Server {
             self.drop_pane(pane_id);
             return;
         };
+        // The pane of a popup is not in the layout: closing it takes the popup away.
+        if self
+            .sessions
+            .get(&session_id)
+            .and_then(|s| s.window(window_id))
+            .is_some_and(|w| w.popup.as_ref().is_some_and(|p| p.pane == pane_id))
+        {
+            self.close_popup(session_id, window_id);
+            return;
+        }
         let Some(session) = self.sessions.get(&session_id) else {
             return;
         };
@@ -2024,6 +2061,8 @@ impl Server {
             pane: pane_id,
         };
         if panes_in_window <= 1 {
+            // A popup goes with its window.
+            self.close_popup(session_id, window_id);
             self.remove_window(ctx);
         } else {
             self.remove_leaf(ctx);

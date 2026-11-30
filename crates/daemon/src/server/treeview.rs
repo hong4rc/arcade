@@ -414,6 +414,7 @@ impl Server {
                         last_focus: None,
                         zoomed: false,
                         arrangement: None,
+                        popup: None,
                     },
                     base_index,
                     renumber,

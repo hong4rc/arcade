@@ -49,6 +49,7 @@ mod mouse;
 mod notices;
 mod numbers;
 mod panetools;
+mod popup;
 mod remain;
 mod scripting;
 mod treeview;
@@ -344,6 +345,9 @@ struct Window {
     zoomed: bool,
     /// The arrangement `window.layout-next` applied last, which it goes on from.
     arrangement: Option<crate::layout::Arrangement>,
+    /// A floating pane over the window (`arcade popup`). Its pane is in `Server::panes` but not in
+    /// the layout.
+    popup: Option<popup::Popup>,
 }
 
 impl Window {
@@ -675,7 +679,13 @@ impl Session {
     fn all_panes(&self) -> Vec<PaneId> {
         self.windows
             .iter()
-            .flat_map(|w| w.layout.rects().into_iter().map(|(p, _)| p))
+            .flat_map(|w| {
+                w.layout
+                    .rects()
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .chain(w.popup.as_ref().map(|p| p.pane))
+            })
             .collect()
     }
 }
@@ -1036,6 +1046,14 @@ impl Server {
             .values()
             .find(|s| s.client == Some(client_id))
             .map(|s| s.id)
+    }
+
+    /// The pane that gets what is typed: the popup over the window shown, else the pane in focus.
+    fn input_pane_of(&self, session_id: u64) -> Option<u64> {
+        self.sessions.get(&session_id).map(|s| {
+            let window = s.current_window();
+            window.popup.as_ref().map_or(window.focus, |p| p.pane)
+        })
     }
 
     /// The pane that has the focus in a session's current window.
@@ -1535,15 +1553,21 @@ impl Server {
                 self.forget_client_waits(id);
                 // A client that disappears only detaches; the session carries on.
                 let mut idle_panes = Vec::new();
+                let mut gone_from = Vec::new();
                 for s in self.sessions.values_mut() {
                     if s.client == Some(id) {
                         s.client = None;
+                        gone_from.push(s.id);
                         // Nobody is looking: the grid and the last frame sent are given back.
                         // The next attach redraws everything and builds them again.
                         s.screen = Screen::new();
                         s.renderer = Renderer::new();
                         idle_panes.extend(s.all_panes());
                     }
+                }
+                // A popup lasts only while someone looks at it.
+                for session in gone_from {
+                    self.close_session_popups(session);
                 }
                 for pane in idle_panes {
                     if let Some(pane) = self.panes.get_mut(&pane) {
@@ -1895,6 +1919,7 @@ impl Server {
                     last_focus: None,
                     zoomed: false,
                     arrangement: None,
+                    popup: None,
                 }],
                 window_id,
                 (cols, rows),
@@ -1935,6 +1960,7 @@ impl Server {
         }) else {
             return;
         };
+        self.close_session_popups(session_id);
         self.send_output(client_id, crate::render::MOUSE_OFF);
         // The bar of a progress report must not stay behind in the terminal.
         if bar_shown {

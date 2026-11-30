@@ -6,6 +6,7 @@ mod common;
 mod keys;
 mod listing;
 mod pipes;
+mod popup;
 mod remain;
 mod scripting;
 mod waits;
