@@ -356,9 +356,9 @@ pub struct TapHandle {
 }
 
 impl TapHandle {
-    /// Start the thread. It wakes the daemon's loop (`waker`) when lines matched. `mid_line` is
+    /// Start the thread (an error when the system cannot make one). It wakes the daemon's loop (`waker`) when lines matched. `mid_line` is
     /// true when the pane's last byte did not end a line.
-    pub fn spawn(waker: std::sync::Arc<mio::Waker>, mid_line: bool) -> TapHandle {
+    pub fn spawn(waker: std::sync::Arc<mio::Waker>, mid_line: bool) -> std::io::Result<TapHandle> {
         use std::sync::atomic::Ordering;
         let (tx, rx) = std::sync::mpsc::channel::<Message>();
         let shared = std::sync::Arc::new(Shared::default());
@@ -421,14 +421,13 @@ impl TapHandle {
                         }
                     }
                 }
-            })
-            .expect("start the thread that matches patterns");
-        TapHandle {
+            })?;
+        Ok(TapHandle {
             tx,
             shared,
             waits: 0,
             staged: Vec::with_capacity(STAGE_SIZE),
-        }
+        })
     }
 
     /// Match every line from now on against `regex`, for the wait `id`.
@@ -671,7 +670,7 @@ mod tests {
     fn the_thread_matches_lines_in_order_and_a_wait_added_mid_line_skips_that_line() {
         let poll = mio::Poll::new().unwrap();
         let waker = std::sync::Arc::new(mio::Waker::new(poll.registry(), mio::Token(0)).unwrap());
-        let mut handle = TapHandle::spawn(waker, false);
+        let mut handle = TapHandle::spawn(waker, false).unwrap();
         handle.feed(b"old li");
         handle.push();
         handle.add(7, regex::bytes::Regex::new("^old|^new").unwrap());
@@ -694,7 +693,7 @@ mod tests {
     fn a_tap_made_mid_line_skips_the_end_of_that_line_for_a_wait_added_before_any_byte() {
         let poll = mio::Poll::new().unwrap();
         let waker = std::sync::Arc::new(mio::Waker::new(poll.registry(), mio::Token(0)).unwrap());
-        let mut handle = TapHandle::spawn(waker, true);
+        let mut handle = TapHandle::spawn(waker, true).unwrap();
         handle.add(3, regex::bytes::Regex::new("^tail$|^next$").unwrap());
         handle.feed(b"tail\nnext\n");
         handle.flush();

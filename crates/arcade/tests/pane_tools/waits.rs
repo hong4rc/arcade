@@ -630,3 +630,29 @@ fn many_screen_waits_on_a_pane_that_draws_all_the_time_do_not_slow_the_daemon() 
         "a command waited {slowest:?} for the daemon"
     );
 }
+
+/// When the thread that matches the lines of a pane cannot be started, the wait fails with exit
+/// code 1 and says why, and the daemon is still there (it does not die of it), and a later wait
+/// works.
+#[test]
+fn an_output_wait_whose_thread_cannot_start_fails_without_killing_the_daemon() {
+    let daemon = TestDaemon::start();
+    let (_c, pane) = session_running(&daemon, "thr", "sleep 600");
+    let id = pane.to_string();
+    std::fs::write(daemon.socket().with_extension("fault"), "tap-thread").unwrap();
+    let o = run(
+        &daemon,
+        None,
+        &["wait", "-t", &id, "--output", "x", "--timeout", "1s"],
+    );
+    assert_eq!(code(&o), 1, "{} {}", out(&o), err(&o));
+    assert!(err(&o).contains("thread"), "{}", err(&o));
+    let o = run(&daemon, None, &["list-panes"]);
+    assert_eq!(code(&o), 0, "the daemon is gone: {}", err(&o));
+    let o = run(
+        &daemon,
+        None,
+        &["wait", "-t", &id, "--output", "x", "--timeout", "300ms"],
+    );
+    assert_eq!(code(&o), 124, "{} {}", out(&o), err(&o));
+}

@@ -171,6 +171,8 @@ impl Server {
         }
         let id = self.next_wait;
         let waker = self.waker.clone();
+        let no_thread = cond == "output"
+            && super::upgrade::injected_fault(&self.socket_path, &["tap-thread"]).is_some();
         let pane = self.panes.get_mut(&pane_id).ok_or("no such pane")?;
         let at_line_start = pane.at_line_start;
         if pane.dead && cond != "exit" && cond != "screen" {
@@ -183,9 +185,21 @@ impl Server {
         let kind = match cond {
             "output" => {
                 let regex = compile(arg, false)?;
-                pane.tap
-                    .get_or_insert_with(|| TapHandle::spawn(waker.clone(), !at_line_start))
-                    .add(id, regex);
+                if pane.tap.is_none() {
+                    let spawned = if no_thread {
+                        Err(io::Error::other("made on purpose by a test"))
+                    } else {
+                        TapHandle::spawn(waker.clone(), !at_line_start)
+                    };
+                    pane.tap = Some(spawned.map_err(|e| {
+                        format!(
+                            "the thread that reads the lines of the pane could not be started: {e}"
+                        )
+                    })?);
+                }
+                if let Some(tap) = pane.tap.as_mut() {
+                    tap.add(id, regex);
+                }
                 Kind::Output
             }
             "screen" => Kind::Screen {

@@ -1331,7 +1331,7 @@ fn rehearse_with(
 /// The file is taken away when it is read, so that the program started to go back does not do
 /// the same. Compiled out of release builds.
 #[cfg(debug_assertions)]
-fn injected_fault(socket: &Path, only: &[&str]) -> Option<String> {
+pub(super) fn injected_fault(socket: &Path, only: &[&str]) -> Option<String> {
     let path = socket.with_extension("fault");
     let text = std::fs::read_to_string(&path).ok()?;
     let kind = text.trim().to_string();
@@ -1344,7 +1344,7 @@ fn injected_fault(socket: &Path, only: &[&str]) -> Option<String> {
 }
 
 #[cfg(not(debug_assertions))]
-fn injected_fault(_socket: &Path, _only: &[&str]) -> Option<String> {
+pub(super) fn injected_fault(_socket: &Path, _only: &[&str]) -> Option<String> {
     None
 }
 
