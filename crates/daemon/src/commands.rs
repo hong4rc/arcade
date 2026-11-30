@@ -74,6 +74,8 @@ pub enum Command {
     PaneSplit(Axis),
     PaneZoom,
     PaneCopyInfo,
+    /// Draw a number over each pane of the window; the key of a number goes to that pane.
+    PaneDisplayNumbers,
     PaneClose,
     PanePaste,
     PaneBreak,
@@ -144,6 +146,7 @@ const NAMES: &[(&str, Command)] = &[
     ("pane.split-down", Command::PaneSplit(Axis::TopBottom)),
     ("pane.zoom", Command::PaneZoom),
     ("pane.copy-info", Command::PaneCopyInfo),
+    ("pane.display-numbers", Command::PaneDisplayNumbers),
     ("pane.close", Command::PaneClose),
     ("pane.paste", Command::PanePaste),
     ("pane.break", Command::PaneBreak),

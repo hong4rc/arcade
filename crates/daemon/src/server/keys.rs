@@ -379,6 +379,12 @@ impl Server {
         if s.key_state.clear_message() {
             s.chrome_dirty = true;
         }
+        if self.pane_numbers_key(session_id, original) {
+            return;
+        }
+        let Some(s) = self.sessions.get_mut(&session_id) else {
+            return;
+        };
         if let Some(tree) = s.tree.as_mut() {
             // The key that makes a session in the list of sessions is typed here.
             if let Some(b) = Keymap::get(&self.keymap.list, key)
@@ -823,6 +829,9 @@ impl Server {
     }
 
     fn handle_paste(&mut self, session_id: u64, text: &[u8]) {
+        if self.dismiss_pane_numbers(session_id) {
+            return;
+        }
         if self
             .sessions
             .get(&session_id)

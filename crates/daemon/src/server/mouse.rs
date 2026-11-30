@@ -109,6 +109,10 @@ fn clamp_into(rect: Rect, x: u16, y: u16) -> (u16, u16) {
 
 impl Server {
     pub(super) fn handle_mouse(&mut self, session_id: u64, m: Mouse) {
+        // A press ends the numbers over the panes, and is not given to what is under them.
+        if matches!(m.kind, MouseKind::Press(_)) && self.dismiss_pane_numbers(session_id) {
+            return;
+        }
         if self.in_prompt(session_id) || self.picker_open(session_id) {
             return;
         }

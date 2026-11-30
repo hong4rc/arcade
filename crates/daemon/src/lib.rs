@@ -40,6 +40,7 @@ mod linewatch;
 mod links;
 mod log;
 mod notify;
+mod panenumbers;
 mod paths;
 mod picker;
 mod pipeout;

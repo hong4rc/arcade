@@ -46,6 +46,7 @@ mod frame;
 mod keys;
 mod mouse;
 mod notices;
+mod numbers;
 mod panetools;
 mod remain;
 mod scripting;
@@ -511,6 +512,8 @@ struct Session {
     key_state: KeyState,
     /// The floating list, while one is open.
     picker: Option<Picker>,
+    /// The numbers over the panes (`pane.display-numbers`), while they stand.
+    pane_numbers: Option<numbers::PaneNumbers>,
     /// A mouse button held down since a press in a pane.
     drag: Option<mouse::Drag>,
     /// A divider held with the mouse since a press on it: the window it is in, and which divider.
@@ -635,6 +638,7 @@ impl Session {
             keys: KeyReader::new(),
             key_state: KeyState::new(),
             picker: None,
+            pane_numbers: None,
             drag: None,
             divider_drag: None,
             sizes_stale: None,
@@ -1081,6 +1085,9 @@ impl Server {
             consider(t);
         }
         if let Some(t) = self.waits_deadline() {
+            consider(t);
+        }
+        if let Some(t) = self.pane_numbers_due() {
             consider(t);
         }
         if let Some(t) = self.glance_due() {
@@ -2378,6 +2385,7 @@ impl Server {
             }
         }
         self.expire_key_states(now);
+        self.expire_pane_numbers(now);
         self.release_bells(now);
         // A lone Esc that waited long enough is the Esc key.
         let waiting: Vec<u64> = self

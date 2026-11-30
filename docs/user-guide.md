@@ -160,6 +160,7 @@ The four default movement keys are `h` (left), `j` (down), `k` (up), `l` (right)
 | `-` | Split the pane downwards |
 | `;` | Go back to the previous pane |
 | `z` | Zoom or unzoom the pane |
+| `Q` | Show a large number over every pane of the window, for `[panes] display-time` (2 seconds by default); the key of a number goes to that pane, any other key just closes the numbers (section 5.22). The command is `pane.display-numbers` |
 | `o` | Copy one line about the pane in focus to the clipboard, the way copy mode does, to paste to whoever traces a problem: `arcade 0.1.5 · session "main work" · window 1 "everfit-api" · pane 147 "title" · at 8272.0 s` (the Arcade version, the session, the window number and name, the pane number that `arcade notify list` prints, the pane's title, and the seconds since the daemon started, the clock of `arcade window log`). No environment and no screen contents are in it. The command is `pane.copy-info`; it is also in the command list |
 | `x` | Close the pane. The status bar asks `Close this pane? (y/n)` first: `y` closes it, any other key leaves it. The question is always asked; no setting turns it off |
 | `Space` | Next layout, in a cycle: panes side by side with equal widths, stacked with equal heights, one main pane on the left (the first pane, 60 percent of the width) with the others stacked on the right |
@@ -353,6 +354,7 @@ TOML format. A misspelled key is reported with a suggestion ("did you mean ...")
 | `[links] command` | The program that opens a link with `o` in copy mode, as a list of words; the address is added as the last word | `["open"]` on macOS, `["xdg-open"]` elsewhere |
 | `[upgrade] auto` | An `arcade` that attaches and finds the running daemon older than itself first asks the daemon to continue as this arcade (see 5.13); `false` only prints a hint | `true` |
 | `[panes] remain-on-exit` | `true` keeps every pane when its program ends, with what it printed, until a key is typed in it or it is closed (section 5.21); `false` closes it as before | `false` |
+| `[panes] display-time` | How long the numbers of `display-panes` stay on screen (section 5.22), such as `"2s"`; at least `1s` | `"2s"` |
 | `[environment] update` | The variables a client that attaches hands over to the panes made after it (see 5.18). A list of names; it replaces the default | `DISPLAY`, `KRB5CCNAME`, `SSH_ASKPASS`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, `SSH_CONNECTION`, `WINDOWID`, `XAUTHORITY` (tmux's list) and `TERM_PROGRAM` |
 | `[power] prevent-sleep` | Keep the machine from sleeping on its own while idle, as long as the daemon runs | `true` |
 | `[notification] auto-jump` | Go to the pane that sent a notification out when the terminal window gets the focus back; off by default (section 5.8) | `false` |
@@ -657,6 +659,7 @@ arcade kill-pane -t "$pane"
 - `arcade respawn-pane -t <pane>` starts the program of a dead pane again, in the same place with the same number: the command it was made with, or the one given, in the directory it was made with or the one `-c` gives. The screen and the history start over. A pane whose program still runs needs `-k`, which ends that program first (a wait on it gets code 137). `arcade respawn-window -t <window>` does it for every pane of a window; a command can be given only when the window has one pane. Without `-k` it refuses a window that still runs a program.
 - `new-window`/`split-window` make a pane that stays only with `-R` or the setting, so nothing changes for anyone who does not ask. When the server stops, panes that stayed go with it.
 
+**5.22 Numbers over the panes: prefix, then `Q` (`pane.display-numbers`).** For a moment each pane of the window you look at has one large number in its middle, in the focus colour on the pane in focus. The numbers are `0` to `9` and then `a` to `z`, in the order of the position column of `arcade list-panes`, so a window holds at most 36 numbered panes (a zoomed window shows only the pane that is shown, with its own number). A pane too small for a large number gets one character. Type a number (a letter in either case) and the focus goes to that pane, unzooming a zoomed window. Any other key, a mouse press or a paste only closes the numbers and is not given to the pane; `Esc` too. They close by themselves after `[panes] display-time`, and the daemon wakes up only for that one moment: nothing is drawn or waited for once they are gone. The key is `Q` because tmux's `q` already clears a notification here and `=` evens the layout; it is free with `hjkl` and with `hnei` as the movement keys.
 
 
 

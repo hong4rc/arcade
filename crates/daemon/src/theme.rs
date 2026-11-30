@@ -63,6 +63,9 @@ pub enum Role {
     PillBadgeCurrent,
     SessionBadge,
     SessionName,
+    /// The number `display-panes` draws over a pane, and the one over the pane in focus.
+    PaneNumber,
+    PaneNumberFocus,
 }
 
 /// The palette of the bar's tabs (Catppuccin Frappe, as the author's tmux bar has it).
@@ -265,6 +268,16 @@ pub fn style(role: Role) -> Style {
             ..on(palette::CRUST, palette::RED)
         },
         Role::Selection => on(palette::CRUST, palette::SAPPHIRE),
+        // The numbers over the panes: blocks of a grey (the accent for the pane in focus, as the
+        // divider has it) with the dark of the bar's text on them.
+        Role::PaneNumber => Style {
+            bold: true,
+            ..on(palette::CRUST, palette::OVERLAY2)
+        },
+        Role::PaneNumberFocus => Style {
+            bold: true,
+            ..on(palette::CRUST, palette::MAUVE)
+        },
     }
 }
 
@@ -1248,7 +1261,9 @@ mod tests {
                 | Role::PillBadge
                 | Role::PillBadgeCurrent
                 | Role::SessionBadge
-                | Role::SessionName => true,
+                | Role::SessionName
+                | Role::PaneNumber
+                | Role::PaneNumberFocus => true,
             }
         }
         let roles = [
@@ -1283,6 +1298,8 @@ mod tests {
             Role::PillBadgeCurrent,
             Role::SessionBadge,
             Role::SessionName,
+            Role::PaneNumber,
+            Role::PaneNumberFocus,
         ];
         for role in roles {
             let st = style(role);

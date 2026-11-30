@@ -407,6 +407,7 @@ impl Server {
             Command::PaneSplit(axis) => self.split_pane(ctx, axis),
             Command::PaneZoom => self.zoom_pane(ctx),
             Command::PaneCopyInfo => self.copy_pane_info(ctx),
+            Command::PaneDisplayNumbers => self.display_pane_numbers(ctx.session),
             Command::PaneClose => {
                 if let Some(pane) = self.panes.get_mut(&ctx.pane) {
                     pane.exit_note = Some("closed".to_string());

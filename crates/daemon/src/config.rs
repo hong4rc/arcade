@@ -305,6 +305,8 @@ pub struct Config {
     /// Whether a pane stays, showing what it printed, after its program ended
     /// (`[panes] remain-on-exit`).
     pub remain_on_exit: bool,
+    /// How long the numbers `display-panes` draws stay (`[panes] display-time`).
+    pub display_time: Duration,
     pub on_session_end: OnSessionEnd,
     pub notification: NotificationConfig,
     /// The file sets `repeat-window-ms` or a binding with `repeat = true`: both are accepted
@@ -341,6 +343,7 @@ impl Default for Config {
                 .map(|n| (*n).to_string())
                 .collect(),
             remain_on_exit: false,
+            display_time: Duration::from_secs(2),
             on_session_end: OnSessionEnd::Switch,
             notification: NotificationConfig::default(),
             timed_repeat_ignored: false,
@@ -1407,10 +1410,24 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                                 config.remain_on_exit = b;
                             }
                         }
+                        "display-time" => {
+                            if let Some(text) = r.string("display-time", v) {
+                                match crate::statusright::parse_duration(text) {
+                                    Ok(d) if d >= Duration::from_secs(1) => {
+                                        config.display_time = d;
+                                    }
+                                    Ok(_) => r.error(
+                                        v.span().start,
+                                        "display-time is at least 1s".to_string(),
+                                    ),
+                                    Err(e) => r.error(v.span().start, format!("display-time: {e}")),
+                                }
+                            }
+                        }
                         other => {
                             r.error(
                                 n.span().start,
-                                unknown_key("panes", other, &["remain-on-exit"]),
+                                unknown_key("panes", other, &["remain-on-exit", "display-time"]),
                             );
                         }
                     }
@@ -1624,6 +1641,24 @@ position = "top"
             "[status.command.x]\ninterval = \"5s\"\n",
             "[status.command.x]\nrun = \"true\"\ninterval = \"0s\"\n",
             "[status.command.x]\nrun = \"true\"\nrunn = \"1\"\n",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn panes_stay_after_their_program_only_when_the_file_says_so() {
+        let defaults = Config::default();
+        assert!(!defaults.remain_on_exit);
+        assert_eq!(defaults.display_time, Duration::from_secs(2));
+        let c = parse("[panes]\nremain-on-exit = true\ndisplay-time = \"5s\"\n").unwrap();
+        assert!(c.remain_on_exit);
+        assert_eq!(c.display_time, Duration::from_secs(5));
+        for bad in [
+            "[panes]\nremain-on-exit = \"yes\"\n",
+            "[panes]\ndisplay-time = \"0s\"\n",
+            "[panes]\ndisplay-time = \"soon\"\n",
+            "[panes]\nremain = true\n",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }

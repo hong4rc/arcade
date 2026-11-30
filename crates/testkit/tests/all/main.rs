@@ -26,6 +26,7 @@ mod links;
 mod mouse;
 mod notice;
 mod notice_marks;
+mod numbers;
 mod panes;
 mod picker;
 mod position;

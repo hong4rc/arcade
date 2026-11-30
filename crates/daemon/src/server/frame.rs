@@ -767,6 +767,28 @@ impl Server {
             let drawn = tree.draw(cols, rows, &list_keys);
             session.screen.overlay(drawn.x, drawn.y, &drawn.rows);
         }
+        // The numbers over the panes are drawn with every update while they stand.
+        let strips: Vec<crate::panenumbers::Strip> = match &session.pane_numbers {
+            Some(n) if n.window == session.current => {
+                let window = session.current_window();
+                window
+                    .layout
+                    .rects()
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(position, (pane, _))| {
+                        let label = crate::panenumbers::label_of(position)?;
+                        let (_, rect) = visible.iter().find(|(p, _)| *p == pane)?;
+                        Some(crate::panenumbers::draw(*rect, label, pane == window.focus))
+                    })
+                    .flatten()
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        for (x, y, cells) in strips {
+            session.screen.overlay(x, y, &[cells]);
+        }
         let cursor_override = if picker_open {
             Some((0, 0))
         } else {
