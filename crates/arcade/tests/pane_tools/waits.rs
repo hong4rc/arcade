@@ -552,3 +552,49 @@ fn the_first_output_wait_does_not_match_the_end_of_a_line_begun_before_it() {
         err(&o)
     );
 }
+
+/// A pane that closes while the thread that matches its lines is far behind (a slow pattern, a lot
+/// of output) must not hold the daemon's loop: other commands go on answering through the close.
+#[test]
+fn closing_a_pane_whose_output_is_still_being_matched_does_not_stop_the_daemon() {
+    let daemon = TestDaemon::start();
+    let (_c, keeper) = session_running(&daemon, "keep", "sleep 600");
+    let _ = keeper;
+    let (_c2, pane) = session_running(
+        &daemon,
+        "busy",
+        "read x; yes 'Việt Nam đẹp lắm, những cánh đồng lúa chín vàng rực rỡ dưới nắng chiều Việt Nam đẹp lắm' | head -c 16000000; sleep 0.5",
+    );
+    let id = pane.to_string();
+    let wait = background(
+        &daemon,
+        None,
+        &[
+            "wait",
+            "-t",
+            &id,
+            "--output",
+            r"(?i)(\w+\s){1,12}[^a-z]{3}ZZZ$",
+            "--timeout",
+            "60s",
+            "--ready",
+        ],
+    );
+    wait.wait_ready();
+    let o = run(&daemon, None, &["send-keys", "-t", &id, "Enter"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let began = Instant::now();
+    let mut slowest = Duration::ZERO;
+    while began.elapsed() < Duration::from_secs(12) {
+        let before = Instant::now();
+        let o = run(&daemon, None, &["list-panes"]);
+        assert_eq!(code(&o), 0, "{}", err(&o));
+        slowest = slowest.max(before.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    wait.kill();
+    assert!(
+        slowest < Duration::from_millis(1000),
+        "a command waited {slowest:?} for the daemon"
+    );
+}
