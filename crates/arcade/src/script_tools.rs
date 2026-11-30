@@ -54,6 +54,9 @@ fn maker_args(parsed: &Parsed, args: &mut Vec<String>) -> Result<(), u8> {
     if parsed.has("-d") {
         args.push("detach=1".to_string());
     }
+    if parsed.has("-R") {
+        args.push("remain=1".to_string());
+    }
     if parsed.value("-F").is_some() && !parsed.has("-P") {
         return Err(usage("-F goes with -P"));
     }
@@ -69,9 +72,9 @@ fn print_made(parsed: &Parsed, text: &str) {
     }
 }
 
-/// `arcade new-window [-t <session>] [-n <name>] [-c <directory>] [-d] [-P [-F <format>]] [<command>...]`
+/// `arcade new-window [-t <session>] [-n <name>] [-c <directory>] [-d] [-R] [-P [-F <format>]] [<command>...]`
 pub fn new_window(socket: &Path, args: &[String]) -> u8 {
-    let parsed = match parse(args, &["-d", "-P"], &["-t", "-n", "-c", "-F"]) {
+    let parsed = match parse(args, &["-d", "-P", "-R"], &["-t", "-n", "-c", "-F"]) {
         Ok(p) => p,
         Err(code) => return code,
     };
@@ -95,9 +98,13 @@ pub fn new_window(socket: &Path, args: &[String]) -> u8 {
     }
 }
 
-/// `arcade split-window [-t <pane>] [-h | -v] [-l <size>] [-c <directory>] [-d] [-P [-F <format>]] [<command>...]`
+/// `arcade split-window [-t <pane>] [-h | -v] [-l <size>] [-c <directory>] [-d] [-R] [-P [-F <format>]] [<command>...]`
 pub fn split_window(socket: &Path, args: &[String]) -> u8 {
-    let parsed = match parse(args, &["-h", "-v", "-d", "-P"], &["-t", "-l", "-c", "-F"]) {
+    let parsed = match parse(
+        args,
+        &["-h", "-v", "-d", "-P", "-R"],
+        &["-t", "-l", "-c", "-F"],
+    ) {
         Ok(p) => p,
         Err(code) => return code,
     };
@@ -434,6 +441,56 @@ pub fn pipe_pane(socket: &Path, args: &[String]) -> u8 {
     request_args.push("--".to_string());
     request_args.extend(parsed.rest.iter().cloned());
     match call(socket, "pipe-pane", request_args) {
+        Ok(_) => 0,
+        Err(code) => code,
+    }
+}
+
+/// `arcade respawn-pane [-t <pane>] [-k] [-c <directory>] [<command>...]`
+pub fn respawn_pane(socket: &Path, args: &[String]) -> u8 {
+    let parsed = match parse(args, &["-k"], &["-t", "-c"]) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let pane = match target(socket, parsed.value("-t")) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    respawn(
+        socket,
+        "respawn-pane",
+        &parsed,
+        vec![format!("target={pane}")],
+    )
+}
+
+/// `arcade respawn-window [-t <window>] [-k] [-c <directory>] [<command>...]`
+pub fn respawn_window(socket: &Path, args: &[String]) -> u8 {
+    let parsed = match parse(args, &["-k"], &["-t", "-c"]) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mut request_args = Vec::new();
+    if let Some(t) = parsed.value("-t") {
+        request_args.push(format!("target={t}"));
+    }
+    own_arg(socket, &mut request_args);
+    respawn(socket, "respawn-window", &parsed, request_args)
+}
+
+fn respawn(socket: &Path, verb: &str, parsed: &Parsed, mut request_args: Vec<String>) -> u8 {
+    if parsed.has("-k") {
+        request_args.push("kill=1".to_string());
+    }
+    if let Some(dir) = parsed.value("-c") {
+        match absolute(dir) {
+            Ok(d) => request_args.push(format!("dir={d}")),
+            Err(e) => return fail(&e),
+        }
+    }
+    request_args.push("--".to_string());
+    request_args.extend(parsed.rest.iter().cloned());
+    match call(socket, verb, request_args) {
         Ok(_) => 0,
         Err(code) => code,
     }

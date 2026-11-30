@@ -1157,6 +1157,54 @@ fn a_wait_during_an_upgrade_ends_with_its_own_code_and_a_new_one_works_after() {
     assert_eq!(again.status.code(), Some(124), "{}", text(&again));
 }
 
+/// A pane that stayed after its program ended stays through an upgrade, with its screen, the code
+/// the program ended with and what it was started with, so that it can be started again.
+#[test]
+fn a_pane_that_stayed_after_its_program_ended_is_still_there_after_an_upgrade() {
+    let env = Env::new();
+    let new = env.copy_of_program("arcade-new");
+    assert!(
+        env.plain(&["new", "-d", "-s", "stay", "/bin/sh", "-c", "sleep 600"])
+            .status
+            .success()
+    );
+    let made = env.plain(&[
+        "new-window",
+        "-t",
+        "stay",
+        "-d",
+        "-R",
+        "-P",
+        "sh",
+        "-c",
+        "echo left-behind; exit 3",
+    ]);
+    assert!(made.status.success(), "{}", text(&made));
+    let pane = text(&made).trim().to_string();
+    let started = Instant::now();
+    while !text(&env.plain(&["list-panes"])).contains("dead:3") {
+        assert!(started.elapsed() < WAIT, "the pane never showed it ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let upgraded = env.upgrade_to(&new);
+    assert!(upgraded.status.success(), "{}", text(&upgraded));
+    assert!(env.replaced(), "{}", env.log());
+    let listing = text(&env.plain(&["list-panes"]));
+    assert!(listing.contains("dead:3"), "{listing}");
+    let shown = text(&env.plain(&["capture-pane", "-p", "-t", &pane]));
+    assert!(shown.contains("left-behind"), "{shown}");
+    assert!(shown.contains("Pane is dead (status 3"), "{shown}");
+    let exit = env.plain(&["wait", "-t", &pane, "--exit"]);
+    assert_eq!(text(&exit), "3\n");
+    // What it was started with came along: it runs again, in the same pane.
+    let again = env.plain(&["respawn-pane", "-t", &pane]);
+    assert!(again.status.success(), "{}", text(&again));
+    let exit = env.plain(&["wait", "-t", &pane, "--exit", "--timeout", "10s"]);
+    assert_eq!(text(&exit), "3\n");
+    let listing = text(&env.plain(&["list-panes"]));
+    assert!(listing.contains(&format!("{pane}\t")), "{listing}");
+}
+
 /// A rehearsal whose program does not answer (the system was slow to start it, which was seen
 /// once on a busy machine) is stopped early and tried once more, and the upgrade goes through.
 #[test]

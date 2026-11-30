@@ -28,7 +28,7 @@ const FIELDS: &[Field] = &[
 /// The longest a size, a name or a format may be.
 const MAX_WORD: usize = 4096;
 
-fn parse_size(text: &str) -> Result<Size, String> {
+pub(super) fn parse_size(text: &str) -> Result<Size, String> {
     let bad = || format!("not a size: {text:?} (cells, or a percentage such as 30%)");
     match text.strip_suffix('%') {
         Some(p) => match p.parse::<u16>() {
@@ -193,6 +193,15 @@ impl Server {
         }))
     }
 
+    /// The directory a `-c` gave, which must be there.
+    fn directory_of(f: &std::collections::HashMap<&str, &str>) -> Result<Option<String>, String> {
+        match f.get("dir") {
+            Some(d) if !std::path::Path::new(d).is_dir() => Err(format!("no such directory: {d}")),
+            Some(d) => Ok(Some((*d).to_string())),
+            None => Ok(None),
+        }
+    }
+
     fn spawn_from(
         f: &std::collections::HashMap<&str, &str>,
         words: &[String],
@@ -212,6 +221,7 @@ impl Server {
             name: f.get("name").map(|n| (*n).to_string()),
             command: words.to_vec(),
             detached: f.contains_key("detach"),
+            remain: f.contains_key("remain"),
             size: match f.get("size") {
                 Some(size) => Some(parse_size(size)?),
                 None => None,
@@ -230,6 +240,9 @@ impl Server {
             .pipe
             .take()
             .is_some();
+        if self.panes.get(&pane_id).is_some_and(|p| p.dead) {
+            return Err("the pane is dead: its program ended".to_string());
+        }
         if was {
             self.pipe_changed(pane_id, "stopped");
         }
@@ -402,6 +415,47 @@ impl Server {
                             LayoutError::NoSuchPane => "no such pane".to_string(),
                         })?;
                     self.window_changed(ctx);
+                }
+                Ok(String::new())
+            }
+            "script.respawn-pane" => {
+                let ctx = self.pane_target(&f)?;
+                let dir = Self::directory_of(&f)?;
+                self.respawn_pane(ctx.pane, f.contains_key("kill"), dir, words)?;
+                Ok(String::new())
+            }
+            "script.respawn-window" => {
+                let (session, window) = self.window_target(&f)?;
+                let panes: Vec<u64> = self
+                    .sessions
+                    .get(&session)
+                    .and_then(|s| s.window(window))
+                    .ok_or("no such window")?
+                    .layout
+                    .rects()
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect();
+                if !words.is_empty() && panes.len() > 1 {
+                    return Err(
+                        "a command cannot be given for a window of several panes: use respawn-pane"
+                            .to_string(),
+                    );
+                }
+                let kill = f.contains_key("kill");
+                if !kill
+                    && panes
+                        .iter()
+                        .any(|p| self.panes.get(p).is_some_and(|p| !p.dead))
+                {
+                    return Err(
+                        "the window still has a pane that runs a program: use -k to end it first"
+                            .to_string(),
+                    );
+                }
+                let dir = Self::directory_of(&f)?;
+                for pane in panes {
+                    self.respawn_pane(pane, kill, dir.clone(), words)?;
                 }
                 Ok(String::new())
             }

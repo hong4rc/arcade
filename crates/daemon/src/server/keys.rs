@@ -853,6 +853,11 @@ impl Server {
 
     /// Give a key to a pane's program in the form it asked for.
     pub(super) fn send_key_to_pane(&mut self, pane_id: u64, key: Key, raw: &[u8]) {
+        // No program is left to take the key: a key closes the pane that stayed.
+        if self.panes.get(&pane_id).is_some_and(|p| p.dead) {
+            self.close_pane(pane_id);
+            return;
+        }
         self.typed_into(pane_id);
         let Some(pane) = self.panes.get(&pane_id) else {
             return;

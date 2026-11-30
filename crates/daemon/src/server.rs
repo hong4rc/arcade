@@ -47,6 +47,7 @@ mod keys;
 mod mouse;
 mod notices;
 mod panetools;
+mod remain;
 mod scripting;
 mod treeview;
 mod upgrade;
@@ -209,6 +210,35 @@ struct Pane {
     last_output: Instant,
     /// The code the program ended with (a signal is 128 and its number), once it has.
     exit_code: Option<i32>,
+    /// Whether the pane stays when its program ends.
+    remain: Remain,
+    /// The program ended and the pane stayed: it shows what the program printed and takes no
+    /// input.
+    dead: bool,
+    /// The words the program was started with (none for the shell) and where, for a respawn.
+    argv: Vec<String>,
+    start_dir: String,
+}
+
+/// When a pane stays after its program ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Remain {
+    #[default]
+    Never,
+    Always,
+    /// Only when the program did not end well.
+    Failed,
+}
+
+/// What a new pane is made of.
+struct PaneSpec {
+    argv: Vec<String>,
+    cwd: String,
+    cols: u16,
+    rows: u16,
+    remain: Remain,
+    /// The number of a pane that is started again; a new pane gets a new number.
+    reuse: Option<u64>,
 }
 
 /// A title kept by `CSI 22 t`, with who set it and who asked to keep it.
@@ -687,8 +717,8 @@ struct Server {
     clients: HashMap<u64, Client>,
     sessions: HashMap<u64, Session>,
     panes: HashMap<u64, Pane>,
-    exits_rx: Receiver<(u64, String)>,
-    exits_tx: Sender<(u64, String)>,
+    exits_rx: Receiver<(u64, i32, String)>,
+    exits_tx: Sender<(u64, i32, String)>,
     /// The process of each pane whose end is being waited for, until its status is taken.
     watched: HashMap<u64, i32>,
     /// This program's own file, held open since the start (see `upgrade`), and where it is.
@@ -1180,7 +1210,7 @@ impl Server {
             && !self.killed_hard
         {
             self.killed_hard = true;
-            for p in self.panes.values() {
+            for p in self.panes.values().filter(|p| !p.dead) {
                 pty::signal_group(p.pid, libc::SIGKILL);
             }
         }
@@ -1690,16 +1720,17 @@ impl Server {
 
     /// Start a process in a new pseudo terminal and give it a terminal emulation. The pane is
     /// registered with the event queue but belongs to no window yet.
-    fn spawn_pane(
-        &mut self,
-        argv: Vec<String>,
-        cwd: String,
-        base_env: &[String],
-        cols: u16,
-        rows: u16,
-    ) -> Result<Pane, String> {
+    fn spawn_pane(&mut self, spec: PaneSpec, base_env: &[String]) -> Result<Pane, String> {
+        let PaneSpec {
+            argv,
+            cwd,
+            cols,
+            rows,
+            remain,
+            reuse,
+        } = spec;
         let token = self.alloc_token();
-        let pane_id = token.0 as u64;
+        let pane_id = reuse.unwrap_or(token.0 as u64);
         let mut env: Vec<String> = base_env
             .iter()
             .filter(|e| {
@@ -1717,8 +1748,8 @@ impl Server {
 
         let (cols, rows) = (cols.max(1), rows.max(1));
         let spawned = pty::spawn(&SpawnSpec {
-            argv,
-            cwd,
+            argv: argv.clone(),
+            cwd: cwd.clone(),
             env,
             cols,
             rows,
@@ -1739,6 +1770,10 @@ impl Server {
             )
             .map_err(|e| e.to_string())?;
         self.targets.insert(token.0, Target::Pane(pane_id));
+        let remain = match remain {
+            Remain::Never if self.config.remain_on_exit => Remain::Always,
+            other => other,
+        };
 
         // A thread that only waits for the process to end and wakes the loop; it never touches
         // terminal state.
@@ -1786,6 +1821,10 @@ impl Server {
             output_seq: 0,
             last_output: Instant::now(),
             exit_code: None,
+            remain,
+            dead: false,
+            argv,
+            start_dir: cwd,
         })
     }
 
@@ -1802,11 +1841,15 @@ impl Server {
         let (cols, rows) = (request.cols.max(1), request.rows.max(1));
         let (area_cols, area_rows) = window_area(cols, rows, self.config.status_position);
         let pane = self.spawn_pane(
-            request.command.clone(),
-            request.cwd.clone(),
+            PaneSpec {
+                argv: request.command.clone(),
+                cwd: request.cwd.clone(),
+                cols: area_cols,
+                rows: area_rows,
+                remain: Remain::Never,
+                reuse: None,
+            },
             &request.env,
-            area_cols,
-            area_rows,
         )?;
         let session_id = self.next_session;
         self.next_session += 1;
@@ -1990,7 +2033,7 @@ impl Server {
     /// reports the end (a read of nothing, or the error Linux gives), which is when no process
     /// holds the other end any more.
     fn read_pane(&mut self, pane_id: u64, limit: usize) -> bool {
-        let Some(pane) = self.panes.get_mut(&pane_id) else {
+        let Some(pane) = self.panes.get_mut(&pane_id).filter(|p| !p.dead) else {
             return true;
         };
         let mut ended = false;
@@ -2234,7 +2277,7 @@ impl Server {
                 let tx = self.exits_tx.clone();
                 let waker = self.waker.clone();
                 match crate::power::start(move |pid, how| {
-                    let _ = tx.send((SLEEP_GUARD_EXIT, format!("{pid} {how}")));
+                    let _ = tx.send((SLEEP_GUARD_EXIT, 0, format!("{pid} {how}")));
                     let _ = waker.wake();
                 }) {
                     Ok(guard) => {
@@ -2287,24 +2330,24 @@ impl Server {
                 Ok(()) => String::new(),
                 Err(e) => format!("[lost: {e}]"),
             };
-            let _ = tx.send((pane_id, note));
+            let _ = tx.send((pane_id, pid, note));
             let _ = waker.wake();
         });
     }
 
     fn collect_exits(&mut self) {
-        while let Ok((pane_id, note)) = self.exits_rx.try_recv() {
+        while let Ok((pane_id, pid, note)) = self.exits_rx.try_recv() {
             if pane_id == SLEEP_GUARD_EXIT {
                 self.sleep_guard_exited(&note);
                 continue;
             }
-            let watched = self.watched.remove(&pane_id);
-            let Some(pane) = self.panes.get_mut(&pane_id) else {
-                // The pane was closed before its process ended: nobody wants the status, but
-                // the process must not stay behind as a zombie.
-                if let Some(pid) = watched {
-                    let _ = pty::reap(pid);
-                }
+            if self.watched.get(&pane_id) == Some(&pid) {
+                self.watched.remove(&pane_id);
+            }
+            let Some(pane) = self.panes.get_mut(&pane_id).filter(|p| p.pid == pid) else {
+                // The pane was closed, or started again, before its process ended: nobody wants
+                // the status, but the process must not stay behind as a zombie.
+                let _ = pty::reap(pid);
                 continue;
             };
             // An empty note means the wait ended well: the status is taken here.
@@ -2384,7 +2427,11 @@ impl Server {
                     break;
                 }
             }
-            self.close_pane(pane_id);
+            if self.stays_after_exit(pane_id) {
+                self.hold_dead_pane(pane_id);
+            } else {
+                self.close_pane(pane_id);
+            }
         }
     }
 
@@ -2405,8 +2452,11 @@ impl Server {
             let fd = pane.master.as_raw_fd();
             let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
             self.targets.remove(&pane.token.0);
-            // The first process is gone; hang up anything it left running in the same group.
-            pty::signal_group(pane.pid, libc::SIGHUP);
+            // The first process is gone; hang up anything it left running in the same group. (A
+            // pane that stayed did that when its program ended, and its number may be another's.)
+            if !pane.dead {
+                pty::signal_group(pane.pid, libc::SIGHUP);
+            }
         }
     }
 
@@ -2432,7 +2482,7 @@ impl Server {
         if let Some((guard, _)) = self.sleep_guard.take() {
             guard.stop();
         }
-        for p in self.panes.values() {
+        for p in self.panes.values().filter(|p| !p.dead) {
             pty::signal_group(p.pid, libc::SIGKILL);
         }
         let _ = std::fs::remove_file(&self.socket_path);
@@ -2558,7 +2608,7 @@ fn directory_name(cwd: &str) -> String {
 }
 
 fn queue_pane_input(pane: &mut Pane, bytes: &[u8]) {
-    if pane.input.len() + bytes.len() > PANE_INPUT_LIMIT {
+    if pane.dead || pane.input.len() + bytes.len() > PANE_INPUT_LIMIT {
         // The program is not reading; dropping further keys beats growing without bound.
         return;
     }

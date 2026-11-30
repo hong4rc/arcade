@@ -80,12 +80,17 @@ commands:
                                   wait is registered; -t is a number, %number or
                                   <session>:<window>[.<position>], and without it the
                                   pane the command runs in
-  new-window [-t <session>] [-n <name>] [-c <dir>] [-d] [-P [-F <format>]] [<command>...]
+  new-window [-t <session>] [-n <name>] [-c <dir>] [-d] [-R] [-P [-F <format>]] [<command>...]
                                   a new window (shown, unless -d); -P prints the number of
-                                  its pane, or what the format says
-  split-window [-t <pane>] [-h | -v] [-l <size>] [-c <dir>] [-d] [-P [-F <format>]] [<command>...]
+                                  its pane, or what the format says; -R keeps the pane when
+                                  its program ends, so its output can be read
+  split-window [-t <pane>] [-h | -v] [-l <size>] [-c <dir>] [-d] [-R] [-P [-F <format>]] [<command>...]
                                   split a pane (-h side by side, -v one above the other);
                                   -l is cells or a percentage such as 30%
+  respawn-pane [-t <pane>] [-k] [-c <dir>] [<command>...]
+                                  start the program of a pane that ended (or, with -k, one
+                                  that runs) again, in the same pane; the old command unless
+                                  one is given; respawn-window does it for a window
   select-pane [-t <pane>]         give a pane the focus of its window
   select-window [-t <window>]     show a window (<session>:<number or name>)
   rename-window [-t <window>] <name>
@@ -102,6 +107,8 @@ commands:
   pipe-pane [-t <pane>] [-o] [<shell command>]
                                   send a copy of everything the pane prints to a command
                                   (-o: turn it off if it is on); no command stops it
+                                  command ends, else it stays only when the command failed; -P prints
+                                  its pane number; close it with the prefix and P
   show-environment [-t <session>] [-s]
                                   the variables that follow a client that attaches
                                   ([environment] update); -s prints shell commands:
@@ -266,6 +273,8 @@ fn run(mut args: Vec<String>) -> u8 {
         "list-sessions" => script_tools::list_sessions(&options.socket, rest),
         "list-windows" => script_tools::list_windows(&options.socket, rest),
         "display-message" => script_tools::display_message(&options.socket, rest),
+        "respawn-pane" => script_tools::respawn_pane(&options.socket, rest),
+        "respawn-window" => script_tools::respawn_window(&options.socket, rest),
         "pipe-pane" => script_tools::pipe_pane(&options.socket, rest),
         "show-environment" => script_tools::show_environment(&options.socket, rest),
         "kill-server" => simple_command(&options, "server.kill", &[], None, true),

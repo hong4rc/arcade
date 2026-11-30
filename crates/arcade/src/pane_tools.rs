@@ -227,7 +227,7 @@ pub fn list_panes(socket: &Path, args: &[String]) -> u8 {
         .text
         .lines()
         .map(|line| line.split('\t').collect::<Vec<&str>>())
-        .filter(|f| f.len() == 13)
+        .filter(|f| f.len() == 15)
         .collect();
     let mut out = String::new();
     if parsed.has("--json") {
@@ -236,7 +236,7 @@ pub fn list_panes(socket: &Path, args: &[String]) -> u8 {
             .map(|f| {
                 let number = |s: &str| s.parse::<u64>().unwrap_or(0);
                 format!(
-                    "{{\"pane\":{},\"session\":{},\"window\":{},\"window_name\":{},\"position\":{},\"x\":{},\"y\":{},\"cols\":{},\"rows\":{},\"title\":{},\"program\":{},\"focused\":{},\"window_shown\":{}}}",
+                    "{{\"pane\":{},\"session\":{},\"window\":{},\"window_name\":{},\"position\":{},\"x\":{},\"y\":{},\"cols\":{},\"rows\":{},\"title\":{},\"program\":{},\"focused\":{},\"window_shown\":{},\"dead\":{},\"exit_status\":{},\"popup\":{}}}",
                     number(f[0]),
                     json_text(f[1]),
                     number(f[2]),
@@ -250,6 +250,9 @@ pub fn list_panes(socket: &Path, args: &[String]) -> u8 {
                     json_text(f[10]),
                     f[11] == "1",
                     f[12] == "1",
+                    !f[13].is_empty(),
+                    f[13].parse::<i32>().map_or("null".to_string(), |c| c.to_string()),
+                    f[14] == "1",
                 )
             })
             .collect();
@@ -257,7 +260,7 @@ pub fn list_panes(socket: &Path, args: &[String]) -> u8 {
     } else {
         for f in rows {
             out.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\t{}x{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}\t{}x{}\t{}\t{}\t{}\t{}\n",
                 f[0],
                 f[1],
                 f[2],
@@ -268,6 +271,22 @@ pub fn list_panes(socket: &Path, args: &[String]) -> u8 {
                 f[9],
                 f[10],
                 if f[11] == "1" { "*" } else { "" },
+                [
+                    match f[13] {
+                        "" => String::new(),
+                        code => format!("dead:{code}"),
+                    },
+                    if f[14] == "1" {
+                        "popup".to_string()
+                    } else {
+                        String::new()
+                    },
+                ]
+                .iter()
+                .filter(|w| !w.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" "),
             ));
         }
     }

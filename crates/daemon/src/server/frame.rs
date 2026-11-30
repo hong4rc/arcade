@@ -623,6 +623,7 @@ impl Server {
                     }
                     Err(e) => {
                         pane.exit_note = Some(format!("[{e}]"));
+                        pane.remain = Remain::Never;
                         pty::signal_group(pane.pid, libc::SIGKILL);
                         failed.push(*pane_id);
                     }

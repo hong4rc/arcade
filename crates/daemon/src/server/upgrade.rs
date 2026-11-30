@@ -423,6 +423,15 @@ impl Server {
                     pane.last_cursor.blinking,
                 )),
                 terminal,
+                remain: match pane.remain {
+                    Remain::Never => 0,
+                    Remain::Always => 1,
+                    Remain::Failed => 2,
+                },
+                dead: pane.dead,
+                exit_code: pane.exit_code,
+                argv: pane.argv.clone(),
+                start_dir: pane.start_dir.clone(),
             });
         }
 
@@ -526,14 +535,17 @@ impl Server {
             let token = Token(p.id as usize);
             let (master, slave) = if real {
                 let fd = p.master_fd;
-                self.poll
-                    .registry()
-                    .register(
-                        &mut SourceFd(&fd),
-                        token,
-                        Interest::READABLE | Interest::WRITABLE,
-                    )
-                    .map_err(|e| format!("pane {}: {e}", p.id))?;
+                // A pane that stayed after its program ended is not read from.
+                if !p.dead {
+                    self.poll
+                        .registry()
+                        .register(
+                            &mut SourceFd(&fd),
+                            token,
+                            Interest::READABLE | Interest::WRITABLE,
+                        )
+                        .map_err(|e| format!("pane {}: {e}", p.id))?;
+                }
                 // SAFETY: the descriptors are the ones the snapshot says the old program left
                 // open for this pane, and nothing else in this process owns them.
                 unsafe {
@@ -563,7 +575,7 @@ impl Server {
                     term,
                     pid: p.pid,
                     input: p.input.clone(),
-                    read_pending: true,
+                    read_pending: !p.dead,
                     dirty: true,
                     rate: OutputRate::default(),
                     exit_note: p.exit_note.clone(),
@@ -598,11 +610,21 @@ impl Server {
                     pipe: None,
                     output_seq: 0,
                     last_output: Instant::now(),
-                    exit_code: None,
+                    exit_code: p.exit_code,
+                    remain: match p.remain {
+                        1 => Remain::Always,
+                        2 => Remain::Failed,
+                        _ => Remain::Never,
+                    },
+                    dead: p.dead,
+                    argv: p.argv.clone(),
+                    start_dir: p.start_dir.clone(),
                 },
             );
             built.panes += 1;
-            if p.exit_note.is_some() {
+            if p.dead {
+                // It stays as it is: nothing is waited for, and its program is already gone.
+            } else if p.exit_note.is_some() {
                 // Its status was taken before the snapshot; the loop closes the pane.
                 self.exited.push(p.id);
             } else if real {
@@ -673,7 +695,7 @@ impl Server {
             let tx = self.exits_tx.clone();
             let waker = self.waker.clone();
             let guard = crate::power::adopt(pid, move |pid, how| {
-                let _ = tx.send((SLEEP_GUARD_EXIT, format!("{pid} {how}")));
+                let _ = tx.send((SLEEP_GUARD_EXIT, 0, format!("{pid} {how}")));
                 let _ = waker.wake();
             });
             self.sleep_guard = Some((guard, false));

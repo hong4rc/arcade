@@ -24,6 +24,7 @@ const PART_PANE: u8 = 3;
 const PART_TERMINAL: u8 = 4;
 const PART_CLIENT: u8 = 5;
 const PART_NOTICE: u8 = 6;
+const PART_PANE_KEPT: u8 = 7;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
@@ -107,6 +108,15 @@ pub struct PaneRecord {
     pub cursor: Option<(u8, bool)>,
     /// The terminal as the formatter wrote it; `None` when that part could not be read.
     pub terminal: Option<TerminalRecord>,
+    /// How the pane is kept when its program ends: 0 never, 1 always, 2 when it ended badly.
+    pub remain: u8,
+    /// The program ended and the pane stayed.
+    pub dead: bool,
+    /// The code the program ended with, once it has.
+    pub exit_code: Option<i32>,
+    /// What the program was started with (none for the shell) and where, for a respawn.
+    pub argv: Vec<String>,
+    pub start_dir: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,6 +325,14 @@ impl Snapshot {
                 o.bool(*blinking);
             });
             part(&mut file, PART_PANE, &o);
+            let mut o = Out::default();
+            o.u64(p.id);
+            o.u8(p.remain);
+            o.bool(p.dead);
+            o.opt(&p.exit_code, |o, v| o.i32(*v));
+            o.list(&p.argv, |o, w| o.str(w));
+            o.str(&p.start_dir);
+            part(&mut file, PART_PANE_KEPT, &o);
             if let Some(t) = &p.terminal {
                 let mut o = Out::default();
                 o.u64(p.id);
@@ -484,6 +502,7 @@ impl Snapshot {
         let mut sessions = Vec::new();
         let mut panes: Vec<PaneRecord> = Vec::new();
         let mut terminals: Vec<(u64, Option<TerminalRecord>)> = Vec::new();
+        let mut kept: Vec<PaneKept> = Vec::new();
         let mut clients = Vec::new();
         let mut notices = Vec::new();
         while file.at < data.len() {
@@ -504,6 +523,7 @@ impl Snapshot {
                         terminals.push((id, read_terminal(&mut i).ok()));
                     }
                 }
+                PART_PANE_KEPT => kept.push(read_kept(&mut i)?),
                 PART_CLIENT => clients.push(read_client(&mut i)?),
                 PART_NOTICE => notices.push(read_notice(&mut i)?),
                 // A part of a kind this program does not know: skipped.
@@ -514,6 +534,15 @@ impl Snapshot {
         for (id, terminal) in terminals {
             if let Some(p) = panes.iter_mut().find(|p| p.id == id) {
                 p.terminal = terminal;
+            }
+        }
+        for k in kept {
+            if let Some(p) = panes.iter_mut().find(|p| p.id == k.id) {
+                p.remain = k.remain.min(2);
+                p.dead = k.dead;
+                p.exit_code = k.exit_code;
+                p.argv = k.argv;
+                p.start_dir = k.start_dir;
             }
         }
         snapshot.sessions = sessions;
@@ -599,9 +628,37 @@ fn read_pane(i: &mut In<'_>) -> Read<PaneRecord> {
         exit_note: i.opt(|i| i.str())?,
         cursor: i.opt(|i| Ok((i.u8()?, i.bool()?)))?,
         terminal: None,
+        remain: 0,
+        dead: false,
+        exit_code: None,
+        argv: Vec::new(),
+        start_dir: String::new(),
     };
     i.done()?;
     Ok(p)
+}
+
+/// The part that says how a pane is kept and started again; it goes with the pane of its number.
+struct PaneKept {
+    id: u64,
+    remain: u8,
+    dead: bool,
+    exit_code: Option<i32>,
+    argv: Vec<String>,
+    start_dir: String,
+}
+
+fn read_kept(i: &mut In<'_>) -> Read<PaneKept> {
+    let k = PaneKept {
+        id: i.u64()?,
+        remain: i.u8()?,
+        dead: i.bool()?,
+        exit_code: i.opt(|i| i.i32())?,
+        argv: i.list(|i| i.str())?,
+        start_dir: i.str()?,
+    };
+    i.done()?;
+    Ok(k)
 }
 
 fn read_terminal(i: &mut In<'_>) -> Read<TerminalRecord> {
@@ -714,6 +771,11 @@ mod tests {
                         primary: b"\x1b[31mhello\x1b[0m".to_vec(),
                         alternate: Some(b"alt".to_vec()),
                     }),
+                    remain: 2,
+                    dead: false,
+                    exit_code: None,
+                    argv: vec!["sh".into(), "-c".into(), "make test".into()],
+                    start_dir: "/work/app".into(),
                 },
                 PaneRecord {
                     id: 6,
@@ -733,6 +795,11 @@ mod tests {
                         primary: Vec::new(),
                         alternate: None,
                     }),
+                    remain: 1,
+                    dead: true,
+                    exit_code: Some(2),
+                    argv: Vec::new(),
+                    start_dir: String::new(),
                 },
             ],
             clients: vec![ClientRecord {

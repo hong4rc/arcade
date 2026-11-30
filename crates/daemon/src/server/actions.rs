@@ -50,9 +50,19 @@ pub(super) struct Spawn {
     /// Leave the focus (and the window shown) as it is.
     pub detached: bool,
     pub size: Option<Size>,
+    /// Keep the pane when its program ends (`-R`).
+    pub remain: bool,
 }
 
 impl Spawn {
+    pub(super) fn remain_kind(&self) -> Remain {
+        if self.remain {
+            Remain::Always
+        } else {
+            Remain::Never
+        }
+    }
+
     /// The words that start the program: none for the shell; one word with spaces in it is a
     /// shell command line, as in tmux.
     pub(super) fn argv(&self) -> Vec<String> {
@@ -283,8 +293,18 @@ impl Server {
             "server.kill" => {
                 self.end_all_waits_for_stop();
                 self.stopping = Some(Instant::now() + KILL_GRACE);
-                for p in self.panes.values() {
+                for p in self.panes.values().filter(|p| !p.dead) {
                     pty::signal_group(p.pid, libc::SIGHUP);
+                }
+                // A pane that stayed has no program to end: it goes with the server.
+                let dead: Vec<u64> = self
+                    .panes
+                    .values()
+                    .filter(|p| p.dead)
+                    .map(|p| p.id)
+                    .collect();
+                for pane in dead {
+                    self.close_pane(pane);
                 }
                 let ids: Vec<u64> = self
                     .sessions
@@ -1528,7 +1548,17 @@ impl Server {
             None => read.clone().unwrap_or_else(|_| session.cwd.clone()),
         };
         let env = session.env.clone();
-        let pane = self.spawn_pane(spawn.argv(), cwd.clone(), &env, rect.w, rect.h)?;
+        let pane = self.spawn_pane(
+            PaneSpec {
+                argv: spawn.argv(),
+                cwd: cwd.clone(),
+                cols: rect.w,
+                rows: rect.h,
+                remain: spawn.remain_kind(),
+                reuse: None,
+            },
+            &env,
+        )?;
         let new_id = pane.id;
         self.panes.insert(new_id, pane);
         if spawn.directory.is_none() {
@@ -1705,7 +1735,7 @@ impl Server {
     // ---- Windows ----
 
     /// The directory of the shell of a pane now, or why the system did not say.
-    fn pane_directory(&self, pane: u64) -> Result<String, String> {
+    pub(super) fn pane_directory(&self, pane: u64) -> Result<String, String> {
         match self.panes.get(&pane) {
             Some(p) => pty::read_cwd(p.pid).map_err(|e| format!("pid {}: {e}", p.pid)),
             None => Err("the pane is gone".to_string()),
@@ -1762,7 +1792,17 @@ impl Server {
             .or_else(|| read.clone().and_then(Result::ok))
             .unwrap_or_else(|| session.cwd.clone());
         let env = session.env.clone();
-        let pane = self.spawn_pane(argv.clone(), cwd.clone(), &env, cols, rows)?;
+        let pane = self.spawn_pane(
+            PaneSpec {
+                argv: argv.clone(),
+                cwd: cwd.clone(),
+                cols,
+                rows,
+                remain: spawn.remain_kind(),
+                reuse: None,
+            },
+            &env,
+        )?;
         let pane_id = pane.id;
         self.panes.insert(pane_id, pane);
         if let Some(read) = &read {

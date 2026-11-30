@@ -172,6 +172,13 @@ impl Server {
         let id = self.next_wait;
         let waker = self.waker.clone();
         let pane = self.panes.get_mut(&pane_id).ok_or("no such pane")?;
+        if pane.dead && cond != "exit" && cond != "screen" {
+            let message = format!(
+                "the program of pane {pane_id} ended: nothing more will come (use respawn-pane to start it again)"
+            );
+            self.finish_command(client, false, format!("{EXIT_PANE_CLOSED}\t{message}"));
+            return Ok(());
+        }
         let kind = match cond {
             "output" => {
                 let regex = compile(arg, false)?;
@@ -218,6 +225,26 @@ impl Server {
         self.say(client, READY, b"");
         // The screen is looked at once, at the start.
         self.look_at_screen(id, true);
+        // A program that ended is not coming back: what it said is all there is.
+        let dead = self
+            .panes
+            .get(&pane_id)
+            .and_then(|p| p.dead.then_some(p.exit_code));
+        if let (Some(code), true) = (dead, self.waits.contains_key(&id)) {
+            if cond == "exit" {
+                let line = format!("{}\n", code.unwrap_or(CLOSED_EXIT));
+                self.say(client, TEXT, line.as_bytes());
+                self.finish_wait(id, Ok(()));
+            } else {
+                self.finish_wait(
+                    id,
+                    Err((
+                        EXIT_PANE_CLOSED,
+                        "the program of the pane ended before the condition came true".to_string(),
+                    )),
+                );
+            }
+        }
         Ok(())
     }
 

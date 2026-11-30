@@ -175,8 +175,13 @@ impl Server {
                     };
                     let program = pty::foreground_program(pane.master.as_raw_fd(), pane.pid)
                         .unwrap_or_default();
+                    let dead = match (pane.dead, pane.exit_code) {
+                        (false, _) => String::new(),
+                        (true, Some(code)) => code.to_string(),
+                        (true, None) => "?".to_string(),
+                    };
                     out.push_str(&format!(
-                        "{pane_id}\t{}\t{}\t{}\t{position}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                        "{pane_id}\t{}\t{}\t{}\t{position}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{dead}\t0\n",
                         plain(&session.name),
                         window.number,
                         plain(&window.name),
@@ -266,6 +271,11 @@ impl Server {
             let target = f.get("target").ok_or("no target pane given")?;
             let pane_id = self.resolve_target(target)?;
             let pane = self.panes.get(&pane_id).ok_or("no such pane")?;
+            if pane.dead {
+                return Err(format!(
+                    "pane {pane_id} is dead: its program ended (use respawn-pane to start it again)"
+                ));
+            }
             let modes = pane.term.key_modes();
             let bracketed = pane.term.mode(arcade_term::Mode::BracketedPaste) == Some(true);
             let bytes = request.bytes(modes, bracketed)?;

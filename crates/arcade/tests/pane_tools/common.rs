@@ -57,6 +57,8 @@ pub struct PaneRow {
     pub title: String,
     pub program: String,
     pub focus: bool,
+    /// What the last column says: `dead:<code>` and `popup`, as words.
+    pub state: String,
 }
 
 pub fn panes(daemon: &TestDaemon) -> Vec<PaneRow> {
@@ -66,7 +68,7 @@ pub fn panes(daemon: &TestDaemon) -> Vec<PaneRow> {
         .lines()
         .map(|line| {
             let f: Vec<&str> = line.split('\t').collect();
-            assert_eq!(f.len(), 9, "{line:?}");
+            assert_eq!(f.len(), 10, "{line:?}");
             PaneRow {
                 id: f[0].parse().unwrap(),
                 session: f[1].to_string(),
@@ -77,6 +79,7 @@ pub fn panes(daemon: &TestDaemon) -> Vec<PaneRow> {
                 title: f[6].to_string(),
                 program: f[7].to_string(),
                 focus: f[8] == "*",
+                state: f[9].to_string(),
             }
         })
         .collect()

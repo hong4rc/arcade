@@ -302,6 +302,9 @@ pub struct Config {
     /// The variables a client that attaches hands to the panes made after it
     /// (`[environment] update`).
     pub environment_update: Vec<String>,
+    /// Whether a pane stays, showing what it printed, after its program ended
+    /// (`[panes] remain-on-exit`).
+    pub remain_on_exit: bool,
     pub on_session_end: OnSessionEnd,
     pub notification: NotificationConfig,
     /// The file sets `repeat-window-ms` or a binding with `repeat = true`: both are accepted
@@ -337,6 +340,7 @@ impl Default for Config {
                 .iter()
                 .map(|n| (*n).to_string())
                 .collect(),
+            remain_on_exit: false,
             on_session_end: OnSessionEnd::Switch,
             notification: NotificationConfig::default(),
             timed_repeat_ignored: false,
@@ -1395,6 +1399,23 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                     }
                 }
             }
+            "panes" => {
+                for (n, v) in table.iter() {
+                    match n.get_ref().as_ref() {
+                        "remain-on-exit" => {
+                            if let Some(b) = r.boolean("remain-on-exit", v) {
+                                config.remain_on_exit = b;
+                            }
+                        }
+                        other => {
+                            r.error(
+                                n.span().start,
+                                unknown_key("panes", other, &["remain-on-exit"]),
+                            );
+                        }
+                    }
+                }
+            }
             "upgrade" => {
                 for (n, v) in table.iter() {
                     match n.get_ref().as_ref() {
@@ -1538,6 +1559,7 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                         "clipboard",
                         "power",
                         "environment",
+                        "panes",
                         "upgrade",
                         "session",
                         "notification",
