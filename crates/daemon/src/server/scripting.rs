@@ -260,6 +260,7 @@ impl Server {
             std::path::Path::new(&cwd),
             &env,
             self.waker.clone(),
+            &self.helper_commands,
         )
         .map_err(|e| format!("the command did not start: {e}"))?;
         if let Some(pane) = self.panes.get_mut(&pane_id) {

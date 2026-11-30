@@ -62,6 +62,9 @@ const LISTENER: Token = Token(0);
 const WAKER: Token = Token(1);
 const FIRST_DYNAMIC_TOKEN: usize = 2;
 
+/// How long the commands of `pipe-pane` get, when the daemon stops or is replaced, to read what
+/// is left and end by themselves, before they are killed.
+const HELPER_END_GRACE: Duration = Duration::from_millis(500);
 /// Output read from one pane per turn of the loop.
 const PANE_READ_LIMIT: usize = 64 * 1024;
 /// Bytes read from one client per turn of the loop.
@@ -763,6 +766,8 @@ struct Server {
     /// is set while that is handled (see `with_cause`).
     cause: Option<String>,
     stopping: Option<Instant>,
+    /// The commands of `pipe-pane` and of the status bar that run now.
+    helper_commands: crate::pipeout::Running,
     killed_hard: bool,
     ever_had_session: bool,
     empty_since: Option<Instant>,
@@ -821,7 +826,9 @@ fn new_server(config: &DaemonConfig, mut listener: UnixListener) -> io::Result<S
         None => config.config.clone(),
     };
     let scrollback_lines = settings.scrollback_lines.unwrap_or(config.scrollback_lines);
-    let status_right = crate::statusright::Engine::new(&settings.status_right, Some(waker.clone()));
+    let helper_commands = crate::pipeout::Running::default();
+    let status_right = crate::statusright::Engine::new(&settings.status_right, Some(waker.clone()))
+        .with_running(helper_commands.clone());
     let program_path = std::env::current_exe().ok();
     let mut server = Server {
         poll,
@@ -850,6 +857,7 @@ fn new_server(config: &DaemonConfig, mut listener: UnixListener) -> io::Result<S
         stray_keys: (0, std::collections::VecDeque::new()),
         cause: None,
         stopping: None,
+        helper_commands,
         killed_hard: false,
         ever_had_session: false,
         empty_since: None,
@@ -2527,10 +2535,22 @@ impl Server {
 
     // ---- Shutdown ----
 
+    /// End every `pipe-pane` command and every command of the status bar, and wait for them: none
+    /// may be left running, or left as a process nobody waits for, when the daemon stops or is
+    /// replaced by another program.
+    fn end_helper_processes(&mut self) {
+        let until = Instant::now() + HELPER_END_GRACE;
+        for pane in self.panes.values_mut() {
+            pane.pipe = None;
+        }
+        crate::pipeout::end_all(&self.helper_commands, until);
+    }
+
     fn shutdown_cleanup(&mut self) {
         if let Some((guard, _)) = self.sleep_guard.take() {
             guard.stop();
         }
+        self.end_helper_processes();
         for p in self.panes.values().filter(|p| !p.dead) {
             pty::signal_group(p.pid, libc::SIGKILL);
         }

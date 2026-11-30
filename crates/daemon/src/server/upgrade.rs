@@ -909,6 +909,17 @@ impl Server {
         if self.stopping.is_some() {
             return (false, "the daemon is stopping".into());
         }
+        // A send-keys that is still going in would be cut in two by the exec, and what is left of
+        // it lost. It is not waited for either: that is the daemon standing still. The upgrade is
+        // refused, and tried again when the send has ended.
+        if let Some((id, _)) = self.panes.iter().find(|(_, p)| !p.sends.is_empty()) {
+            return (
+                false,
+                format!(
+                    "send-keys is still sending to pane {id}: the upgrade would cut it, try again when it has ended"
+                ),
+            );
+        }
 
         self.log.line(&format!(
             "upgrade to {} asked by client {requester}",
@@ -1001,6 +1012,9 @@ impl Server {
             );
         }
 
+        // The commands of pipe-pane and of the status bar do not carry over: they are ended and
+        // waited for here, since nothing in the new program would wait for them.
+        self.end_helper_processes();
         // The waits do not carry over: they are told, while their connections are still there.
         self.end_all_waits_for_upgrade();
         for id in self.clients.keys().copied().collect::<Vec<_>>() {

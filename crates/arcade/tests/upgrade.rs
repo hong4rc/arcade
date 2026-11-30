@@ -1400,3 +1400,217 @@ fn a_popup_ends_at_an_upgrade_and_the_window_goes_on() {
     let again = env.plain(&["popup", "-P", "-t", &pane, "sleep", "600"]);
     assert!(again.status.success(), "{}", text(&again));
 }
+
+/// Whether no process with this number is left, not even one that ended and was not waited for
+/// (a zombie still shows in `ps`).
+fn process_is_gone(pid: &str) -> bool {
+    let ps = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&ps.stdout).trim().is_empty()
+}
+
+fn expect_process_gone(pid: &str, why: &str) {
+    let started = Instant::now();
+    while !process_is_gone(pid) {
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "{why}: process {pid} is still there"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn wait_for_pid(file: &Path) -> String {
+    let started = Instant::now();
+    loop {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        if text.ends_with('\n') {
+            return text.trim().to_string();
+        }
+        assert!(
+            started.elapsed() < WAIT,
+            "the command never wrote its number"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn first_pane(env: &Env) -> String {
+    text(&env.plain(&["list-panes"]))
+        .split('\t')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+/// After an upgrade the command of a `pipe-pane` is not left as a process that nobody waits for.
+#[test]
+fn a_pipe_pane_command_that_ended_at_an_upgrade_is_not_left_as_a_zombie() {
+    let env = Env::new();
+    let new = env.copy_of_program("arcade-new");
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh"])
+            .status
+            .success()
+    );
+    let pane = first_pane(&env);
+    let pidfile = env.dir.join("pid");
+    let out = env.plain(&[
+        "pipe-pane",
+        "-t",
+        &pane,
+        &format!("echo $$ > {}; exec cat > /dev/null", pidfile.display()),
+    ]);
+    assert!(out.status.success(), "{}", text(&out));
+    let pid = wait_for_pid(&pidfile);
+    let upgraded = env.upgrade_to(&new);
+    assert!(upgraded.status.success(), "{}", text(&upgraded));
+    expect_process_gone(&pid, "after the upgrade");
+}
+
+/// A `pipe-pane` command that does not end when its input ends is killed at an upgrade, with
+/// what it started.
+#[test]
+fn a_pipe_pane_command_that_does_not_end_is_killed_at_an_upgrade() {
+    let env = Env::new();
+    let new = env.copy_of_program("arcade-new");
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh"])
+            .status
+            .success()
+    );
+    let pane = first_pane(&env);
+    let pidfile = env.dir.join("pid");
+    let out = env.plain(&[
+        "pipe-pane",
+        "-t",
+        &pane,
+        &format!("echo $$ > {}; exec sleep 600", pidfile.display()),
+    ]);
+    assert!(out.status.success(), "{}", text(&out));
+    let pid = wait_for_pid(&pidfile);
+    let upgraded = env.upgrade_to(&new);
+    assert!(upgraded.status.success(), "{}", text(&upgraded));
+    expect_process_gone(&pid, "after the upgrade");
+}
+
+/// A `pipe-pane` command does not outlive the daemon.
+#[test]
+fn a_pipe_pane_command_does_not_outlive_kill_server() {
+    let env = Env::new();
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh"])
+            .status
+            .success()
+    );
+    let pane = first_pane(&env);
+    let pidfile = env.dir.join("pid");
+    let out = env.plain(&[
+        "pipe-pane",
+        "-t",
+        &pane,
+        &format!("echo $$ > {}; exec sleep 600", pidfile.display()),
+    ]);
+    assert!(out.status.success(), "{}", text(&out));
+    let pid = wait_for_pid(&pidfile);
+    assert!(env.plain(&["kill-server"]).status.success());
+    expect_process_gone(&pid, "after kill-server");
+}
+
+fn status_command_config(env: &Env, pidfile: &Path) {
+    env.set_config(&format!(
+        "[status]\nright = \"{{command:c}}\"\n[status.command.c]\nrun = \"echo $$ > {}; exec sleep 600\"\ninterval = \"60s\"\ntimeout = \"300s\"\n",
+        pidfile.display()
+    ));
+}
+
+/// The command of the right side of the bar does not outlive the daemon.
+#[test]
+fn a_status_command_does_not_outlive_kill_server() {
+    let env = Env::new();
+    let pidfile = env.dir.join("status-pid");
+    status_command_config(&env, &pidfile);
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh", "-c", "sleep 600"])
+            .status
+            .success()
+    );
+    let _client = env.client("main", 100, 30);
+    let pid = wait_for_pid(&pidfile);
+    assert!(env.plain(&["kill-server"]).status.success());
+    expect_process_gone(&pid, "after kill-server");
+}
+
+/// The command of the right side of the bar that runs at an upgrade is killed and waited for.
+#[test]
+fn a_status_command_that_runs_at_an_upgrade_is_killed_and_waited_for() {
+    let env = Env::new();
+    let new = env.copy_of_program("arcade-new");
+    let pidfile = env.dir.join("status-pid");
+    status_command_config(&env, &pidfile);
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh", "-c", "sleep 600"])
+            .status
+            .success()
+    );
+    let _client = env.client("main", 100, 30);
+    let pid = wait_for_pid(&pidfile);
+    let upgraded = env.upgrade_to(&new);
+    assert!(upgraded.status.success(), "{}", text(&upgraded));
+    expect_process_gone(&pid, "after the upgrade");
+}
+
+/// A `send-keys` that is still sending is not cut by an upgrade: the upgrade is refused, says why,
+/// and the send goes on.
+#[test]
+fn an_upgrade_is_refused_while_a_send_keys_is_still_sending() {
+    use std::io::Write;
+
+    let env = Env::new();
+    let new = env.copy_of_program("arcade-new");
+    let out_file = env.dir.join("received");
+    let script = format!(
+        "stty raw -echo; sleep 4; head -c 1500000 > {}; echo finished; sleep 600",
+        out_file.display()
+    );
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh", "-c", &script])
+            .status
+            .success()
+    );
+    let pane = first_pane(&env);
+    let mut command = Command::new(ARCADE);
+    command
+        .args(["send-keys", "-l", "--stdin", "-t", &pane])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for entry in env.env() {
+        let (k, v) = entry.split_once('=').unwrap();
+        command.env(k, v);
+    }
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&vec![b'z'; 1_500_000]);
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    let refused = env.upgrade_to(&new);
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(text(&refused).contains("send-keys"), "{}", text(&refused));
+    assert!(!env.replaced(), "{}", env.log());
+    writer.join().unwrap();
+    let sent = child.wait_with_output().unwrap();
+    assert!(sent.status.success(), "{}", text(&sent));
+    let started = Instant::now();
+    while std::fs::metadata(&out_file).map(|m| m.len()).unwrap_or(0) < 1_500_000 {
+        assert!(started.elapsed() < WAIT, "the send was cut");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // With nothing left to send, the upgrade goes through.
+    let upgraded = env.upgrade_to(&new);
+    assert!(upgraded.status.success(), "{}", text(&upgraded));
+}

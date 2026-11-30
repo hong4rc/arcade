@@ -13,7 +13,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-#[cfg(test)]
 use std::time::Instant;
 
 /// The most bytes that wait for the command, for one pane.
@@ -35,6 +34,33 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
+}
+
+/// The numbers of the commands that run now for one daemon (each is its own process group), until
+/// each has been waited for.
+pub type Running = Arc<Mutex<Vec<u32>>>;
+
+/// End every command in `running` and leave no process behind: the ones whose input was closed
+/// get until `until` to end by themselves; what is left is killed, with everything it started,
+/// and waited for. For a daemon that is about to stop or to replace its program, where nothing
+/// would wait for them afterwards.
+pub fn end_all(running: &Running, until: Instant) {
+    let wait_empty = |limit: Instant| {
+        while running.lock().is_ok_and(|r| !r.is_empty()) && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_empty(until);
+    if let Ok(left) = running.lock() {
+        for pid in left.iter() {
+            // SAFETY: signalling the command's own process group; the number stays in the list
+            // until the command has been waited for.
+            unsafe {
+                libc::kill(-(*pid as i32), libc::SIGKILL);
+            }
+        }
+    }
+    wait_empty(Instant::now() + Duration::from_secs(2));
 }
 
 /// The pane's side of a pipe to a command.
@@ -73,6 +99,7 @@ impl PipeHandle {
         cwd: &Path,
         env: &[(String, String)],
         waker: Arc<mio::Waker>,
+        running: &Running,
     ) -> std::io::Result<PipeHandle> {
         use std::os::unix::process::CommandExt;
         let mut child = Command::new("/bin/sh");
@@ -91,6 +118,9 @@ impl PipeHandle {
         }
         let mut child = child.spawn()?;
         let pid = child.id();
+        if let Ok(mut r) = running.lock() {
+            r.push(pid);
+        }
         let stdin = child.stdin.take();
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
@@ -99,10 +129,14 @@ impl PipeHandle {
         // One thread waits for the command to end (it uses no processor while it waits), another
         // writes to it. Either can see the end first; both leave the other free to stop.
         let waiter = shared.clone();
+        let running = running.clone();
         std::thread::Builder::new()
             .name("arcade-pipe-wait".to_string())
             .spawn(move || {
                 let _ = child.wait();
+                if let Ok(mut r) = running.lock() {
+                    r.retain(|p| *p != pid);
+                }
                 if let Ok(mut s) = waiter.state.lock() {
                     s.finished = true;
                 }
@@ -254,8 +288,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("arcade-pipeout-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("out");
-        let mut handle =
-            PipeHandle::spawn(&format!("cat > {}", out.display()), &dir, &[], waker()).unwrap();
+        let mut handle = PipeHandle::spawn(
+            &format!("cat > {}", out.display()),
+            &dir,
+            &[],
+            waker(),
+            &Running::default(),
+        )
+        .unwrap();
         for part in ["one\n", "two\n", "three\n"] {
             handle.feed(part.as_bytes());
             assert_eq!(handle.push(), None);
@@ -275,7 +315,8 @@ mod tests {
 
     #[test]
     fn a_command_that_ends_is_seen_to_have_finished() {
-        let mut handle = PipeHandle::spawn("true", Path::new("/"), &[], waker()).unwrap();
+        let mut handle =
+            PipeHandle::spawn("true", Path::new("/"), &[], waker(), &Running::default()).unwrap();
         wait_finished(&handle);
         handle.feed(b"late");
         assert_eq!(
@@ -287,7 +328,14 @@ mod tests {
 
     #[test]
     fn a_command_that_does_not_read_makes_bytes_drop_and_the_loss_is_told_once_there_is_room() {
-        let mut handle = PipeHandle::spawn("sleep 30", Path::new("/"), &[], waker()).unwrap();
+        let mut handle = PipeHandle::spawn(
+            "sleep 30",
+            Path::new("/"),
+            &[],
+            waker(),
+            &Running::default(),
+        )
+        .unwrap();
         let block = vec![b'x'; 1024 * 1024];
         // The thread may take one block into the pipe's own buffer; the rest queues, then drops.
         let mut said = Vec::new();

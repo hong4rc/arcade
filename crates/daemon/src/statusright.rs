@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::pipeout::Running;
 use crate::sysstat::{self, CpuSampler};
 
 /// The shortest interval, for the figures and for a command.
@@ -182,6 +183,7 @@ pub struct Engine {
     cpu_value: Option<f64>,
     host: String,
     shared: Arc<Shared>,
+    running: Running,
     waker: Option<Arc<mio::Waker>>,
     next_look: Option<Instant>,
     next_run: Vec<Instant>,
@@ -189,6 +191,12 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The commands this engine starts are entered in `running`, so that the daemon can end them.
+    pub fn with_running(mut self, running: Running) -> Engine {
+        self.running = running;
+        self
+    }
+
     pub fn new(config: &RightConfig, waker: Option<Arc<mio::Waker>>) -> Engine {
         let now = Instant::now();
         let active = config.template.is_some();
@@ -204,6 +212,7 @@ impl Engine {
             shared: Arc::new(Shared {
                 slots: Mutex::new(config.commands.iter().map(|_| Slot::default()).collect()),
             }),
+            running: Running::default(),
             waker,
             next_look: active.then_some(now),
             next_run: config.commands.iter().map(|_| now).collect(),
@@ -297,11 +306,16 @@ impl Engine {
                 slot.running = true;
             }
             self.next_run[i] = now + spec.interval;
-            let (spec, shared, waker) = (spec.clone(), self.shared.clone(), self.waker.clone());
+            let (spec, shared, waker, running) = (
+                spec.clone(),
+                self.shared.clone(),
+                self.waker.clone(),
+                self.running.clone(),
+            );
             let spawned = std::thread::Builder::new()
                 .name("arcade-status-command".to_string())
                 .spawn(move || {
-                    let value = run_command(&spec.run, spec.timeout);
+                    let value = run_command(&spec.run, spec.timeout, &running);
                     if let Ok(mut slots) = shared.slots.lock()
                         && let Some(slot) = slots.get_mut(i)
                     {
@@ -373,7 +387,7 @@ fn percent(value: Option<f64>) -> String {
 /// prints a lot is never stuck on a full pipe, and what it left running in the background does
 /// not keep the answer waiting. The command and what it started are killed when the answer is
 /// in.
-fn run_command(run: &str, timeout: Duration) -> Option<String> {
+fn run_command(run: &str, timeout: Duration, running: &Running) -> Option<String> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     let mut child = Command::new("/bin/sh")
@@ -387,6 +401,9 @@ fn run_command(run: &str, timeout: Duration) -> Option<String> {
         .spawn()
         .ok()?;
     let pid = child.id();
+    if let Ok(mut r) = running.lock() {
+        r.push(pid);
+    }
     let mut stdout = child.stdout.take()?;
     let (done, answer) = std::sync::mpsc::channel();
     let reader = std::thread::Builder::new()
@@ -411,6 +428,9 @@ fn run_command(run: &str, timeout: Duration) -> Option<String> {
         libc::kill(-(pid as i32), libc::SIGKILL);
     }
     let _ = child.wait();
+    if let Ok(mut r) = running.lock() {
+        r.retain(|p| *p != pid);
+    }
     let bytes = bytes?;
     let text = String::from_utf8_lossy(&bytes);
     Some(text.lines().next().unwrap_or("").trim().to_string())
@@ -557,17 +577,29 @@ mod tests {
     #[test]
     fn a_command_that_prints_a_lot_still_gives_its_first_line() {
         let started = Instant::now();
-        let got = run_command("echo first; yes | head -c 300000", Duration::from_secs(5));
+        let got = run_command(
+            "echo first; yes | head -c 300000",
+            Duration::from_secs(5),
+            &Running::default(),
+        );
         assert_eq!(got.as_deref(), Some("first"));
         assert!(started.elapsed() < Duration::from_secs(4));
-        let got = run_command("yes | head -c 300000", Duration::from_secs(5));
+        let got = run_command(
+            "yes | head -c 300000",
+            Duration::from_secs(5),
+            &Running::default(),
+        );
         assert_eq!(got.as_deref(), Some("y"));
     }
 
     #[test]
     fn a_child_left_running_in_the_background_does_not_hold_the_answer_past_the_limit() {
         let started = Instant::now();
-        let got = run_command("(sleep 6 &); echo hi", Duration::from_secs(1));
+        let got = run_command(
+            "(sleep 6 &); echo hi",
+            Duration::from_secs(1),
+            &Running::default(),
+        );
         let took = started.elapsed();
         assert_eq!(got.as_deref(), Some("hi"));
         assert!(took < Duration::from_millis(1500), "{took:?}");
@@ -578,6 +610,7 @@ mod tests {
         let got = run_command(
             "head -c 20000 /dev/zero | tr '\\0' 'a'",
             Duration::from_secs(5),
+            &Running::default(),
         );
         assert_eq!(got.map(|g| g.len()), Some(MAX_OUTPUT));
     }

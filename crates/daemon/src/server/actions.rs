@@ -1280,7 +1280,8 @@ impl Server {
         let underline_changed = new.links.underline != self.config.links.underline;
         if new.status_right != self.config.status_right {
             self.status_right =
-                crate::statusright::Engine::new(&new.status_right, Some(self.waker.clone()));
+                crate::statusright::Engine::new(&new.status_right, Some(self.waker.clone()))
+                    .with_running(self.helper_commands.clone());
         }
         self.keymap = new.keymap();
         if let Some(lines) = new.scrollback_lines {
