@@ -25,6 +25,7 @@ macro_rules! stage_count {
 }
 
 mod capture;
+mod channels;
 mod clipboard;
 mod commands;
 mod compose;
@@ -35,6 +36,7 @@ mod keymap;
 mod keys;
 pub mod keytools;
 mod layout;
+mod linewatch;
 mod links;
 mod log;
 mod notify;
@@ -43,6 +45,8 @@ mod picker;
 mod power;
 pub mod pty;
 mod render;
+mod screentext;
+mod sendkeys;
 mod server;
 mod shellmarks;
 mod snapshot;

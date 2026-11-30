@@ -588,6 +588,11 @@ impl Server {
                     command: crate::shellmarks::Track::default(),
                     writer_seen: None,
                     capture: None,
+                    sends: std::collections::VecDeque::new(),
+                    tap: None,
+                    output_seq: 0,
+                    last_output: Instant::now(),
+                    exit_code: None,
                 },
             );
             built.panes += 1;
@@ -921,6 +926,12 @@ impl Server {
                 false,
                 format!("a copy of this program could not be kept: {e}"),
             );
+        }
+
+        // The waits do not carry over: they are told, while their connections are still there.
+        self.end_all_waits_for_upgrade();
+        for id in self.clients.keys().copied().collect::<Vec<_>>() {
+            self.flush_client(id);
         }
 
         // Everything the new program must find stays open across the exec.

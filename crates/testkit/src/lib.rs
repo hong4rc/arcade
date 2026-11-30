@@ -60,6 +60,33 @@ pub fn cpu_time() -> Duration {
     of(usage.ru_utime) + of(usage.ru_stime)
 }
 
+/// A small program for a pane that stands for a terminal program that answers questions: it
+/// reads a line typed at it (in raw mode, so a line ends with Enter, a carriage return) and, a
+/// moment later, prints `answer: ` and the line in upper case on a line of its own. It says
+/// `ready` when it is listening. Written in Perl, which every machine the tests run on has.
+pub const ASK_PROGRAM: &str = r#"
+$| = 1;
+system('stty raw -echo');
+print "ready\r\n";
+my $line = '';
+while (sysread(STDIN, my $c, 1)) {
+    if ($c eq "\r") {
+        select(undef, undef, undef, 0.2);
+        print "answer: " . uc($line) . "\r\n";
+        $line = '';
+    } else {
+        $line .= $c;
+    }
+}
+"#;
+
+/// Write [`ASK_PROGRAM`] into `dir` and return its path; run it with `perl <path>`.
+pub fn write_ask_program(dir: &Path) -> PathBuf {
+    let path = dir.join("ask.pl");
+    std::fs::write(&path, ASK_PROGRAM).expect("write the program that answers questions");
+    path
+}
+
 /// How long the tests wait for something that should happen right away.
 pub const WAIT: Duration = Duration::from_secs(10);
 

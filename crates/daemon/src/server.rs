@@ -46,8 +46,10 @@ mod frame;
 mod keys;
 mod mouse;
 mod notices;
+mod panetools;
 mod treeview;
 mod upgrade;
+mod waits;
 
 pub use upgrade::{Resume, rehearse, resume};
 
@@ -195,6 +197,15 @@ struct Pane {
     writer_seen: Option<(Option<i32>, Instant)>,
     /// The key capture, while it is on for this pane (off when the pane closes).
     capture: Option<crate::capture::Capture>,
+    /// What `arcade send-keys` sent that did not fit ahead of the pane's own input yet.
+    sends: std::collections::VecDeque<panetools::PendingSend>,
+    /// The lines of the pane's output, while a wait on them is there (see `waits`).
+    tap: Option<crate::linewatch::Tap>,
+    /// How many times output was read from the pane, and when the last time was.
+    output_seq: u64,
+    last_output: Instant,
+    /// The code the program ended with (a signal is 128 and its number), once it has.
+    exit_code: Option<i32>,
 }
 
 /// A title kept by `CSI 22 t`, with who set it and who asked to keep it.
@@ -681,6 +692,11 @@ struct Server {
     exited: Vec<u64>,
     /// The latest clipboard write of each pane, handled once the screen updates are out.
     pending_clipboard: HashMap<u64, Vec<u8>>,
+    /// The commands that wait on a pane (`arcade wait`), by number, and the channels of
+    /// `arcade wait-for`.
+    waits: HashMap<u64, waits::Wait>,
+    next_wait: u64,
+    channels: crate::channels::Channels,
     /// The notifications of the panes.
     notices: crate::notify::Store,
     /// What became of the latest signals, for `arcade notify log`.
@@ -768,6 +784,9 @@ fn new_server(config: &DaemonConfig, mut listener: UnixListener) -> io::Result<S
         waker,
         exited: Vec::new(),
         pending_clipboard: HashMap::new(),
+        waits: HashMap::new(),
+        next_wait: 1,
+        channels: crate::channels::Channels::default(),
         notices: crate::notify::Store::default(),
         notice_log: notices::new_log(),
         stray_keys: (0, std::collections::VecDeque::new()),
@@ -933,6 +952,7 @@ impl Server {
             }
             // (3) Processes that ended.
             self.finish_exited_panes();
+            self.wake_waits();
             // (4) Screen updates.
             self.wake_name_checks();
             self.wake_running_marks();
@@ -1013,6 +1033,9 @@ impl Server {
             }
         }
         if let Some(t) = self.info_expiry_due() {
+            consider(t);
+        }
+        if let Some(t) = self.waits_deadline() {
             consider(t);
         }
         if let Some(t) = self.glance_due() {
@@ -1414,13 +1437,31 @@ impl Server {
             }
             return;
         }
-        let (ok, output) = self.run_command(name, args, pane);
-        self.send(id, &ServerMessage::CommandResult { ok, output });
-        if let Some(c) = self.clients.get_mut(&id)
-            && !matches!(c.state, ClientState::Attached(_))
-        {
-            c.close_after_flush = true;
+        match name {
+            "pane.send-keys" => {
+                if let Some((ok, output)) = self.pane_send_keys(id, args) {
+                    self.finish_command(id, ok, output);
+                }
+                return;
+            }
+            "wait.pane" => {
+                self.wait_pane(id, args);
+                return;
+            }
+            "waitfor.wait" | "waitfor.signal" | "waitfor.lock" | "waitfor.unlock" => {
+                self.wait_channel(id, name, args);
+                return;
+            }
+            _ => {}
         }
+        let (ok, mut output) = self.run_command(name, args, pane);
+        // A capture may be longer than a message can be: it goes out in pieces ahead of the
+        // answer, which then has nothing left to say.
+        if ok && name == "pane.capture" && output.len() > OUTPUT_CHUNK {
+            let text = std::mem::take(&mut output);
+            self.send_output(id, text.as_bytes());
+        }
+        self.finish_command(id, ok, output);
     }
 
     fn reap_clients(&mut self) {
@@ -1435,6 +1476,7 @@ impl Server {
                 self.log.line(&format!("client {id} disconnected"));
                 let _ = self.poll.registry().deregister(&mut client.stream);
                 self.targets.remove(&(id as usize));
+                self.forget_client_waits(id);
                 // A client that disappears only detaches; the session carries on.
                 let mut idle_panes = Vec::new();
                 for s in self.sessions.values_mut() {
@@ -1701,6 +1743,11 @@ impl Server {
             command: crate::shellmarks::Track::default(),
             writer_seen: None,
             capture: None,
+            sends: std::collections::VecDeque::new(),
+            tap: None,
+            output_seq: 0,
+            last_output: Instant::now(),
+            exit_code: None,
         })
     }
 
@@ -1881,13 +1928,18 @@ impl Server {
         let mut unblocked = None;
         if let Some(pane) = self.panes.get_mut(&pane_id) {
             write_pending(pane);
-            if pane.input.len() < PANE_INPUT_SOFT_LIMIT {
-                unblocked = self
-                    .sessions
-                    .values()
-                    .find(|s| s.current_window().focus == pane_id)
-                    .and_then(|s| s.client);
-            }
+        }
+        self.pump_sends(pane_id);
+        if self
+            .panes
+            .get(&pane_id)
+            .is_some_and(|p| p.input.len() < PANE_INPUT_SOFT_LIMIT)
+        {
+            unblocked = self
+                .sessions
+                .values()
+                .find(|s| s.current_window().focus == pane_id)
+                .and_then(|s| s.client);
         }
         // The client was not being read; now it can be.
         if let Some(c) = unblocked.and_then(|id| self.clients.get_mut(&id)) {
@@ -1922,7 +1974,12 @@ impl Server {
                     pane.command.scanner.feed(&buf[..n], &mut marks);
                     stage_mark!(DaemonFed);
                     pane.dirty = true;
-                    pane.rate.add(n, Instant::now());
+                    pane.output_seq += 1;
+                    pane.last_output = Instant::now();
+                    if let Some(tap) = pane.tap.as_mut() {
+                        tap.feed(&buf[..n]);
+                    }
+                    pane.rate.add(n, pane.last_output);
                     // New output: whatever compression was under way starts over later.
                     pane.compressing = false;
                     pane.compress_at = Some(Instant::now() + IDLE_COMPRESS_DELAY);
@@ -2146,7 +2203,10 @@ impl Server {
             // An empty note means the wait ended well: the status is taken here.
             let note = if note.is_empty() {
                 match pty::reap(pane.pid) {
-                    Some(status) => describe_exit(status),
+                    Some(status) => {
+                        pane.exit_code = Some(exit_number(status));
+                        describe_exit(status)
+                    }
                     None => "[lost: no exit status]".to_string(),
                 }
             } else {
@@ -2225,7 +2285,16 @@ impl Server {
     /// go of it.
     fn drop_pane(&mut self, pane_id: u64) {
         self.notices.forget(pane_id);
+        let exit_code = self.panes.get(&pane_id).and_then(|p| p.exit_code);
+        self.end_pane_waits(pane_id, exit_code);
         if let Some(pane) = self.panes.remove(&pane_id) {
+            for send in pane.sends {
+                self.finish_command(
+                    send.client,
+                    false,
+                    "the pane closed before everything was sent".to_string(),
+                );
+            }
             let fd = pane.master.as_raw_fd();
             let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
             self.targets.remove(&pane.token.0);
@@ -2261,6 +2330,15 @@ impl Server {
         }
         let _ = std::fs::remove_file(&self.socket_path);
     }
+}
+
+/// The number a program's end is told as: its exit code, or 128 and the signal that ended it,
+/// as a shell tells it.
+fn exit_number(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
 fn describe_exit(status: std::process::ExitStatus) -> String {

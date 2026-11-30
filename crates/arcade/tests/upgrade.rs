@@ -1097,3 +1097,62 @@ fn a_forced_upgrade_of_the_same_build_says_what_happened() {
         );
     }
 }
+
+/// A command that waits on a pane does not carry over an upgrade: the new program starts with no
+/// connection but the ones attached. The wait ends at once with its own code and a message that
+/// says to run it again, never hangs, and the daemon, its panes and a new wait work after it.
+#[test]
+fn a_wait_during_an_upgrade_ends_with_its_own_code_and_a_new_one_works_after() {
+    use std::io::{BufRead, BufReader};
+
+    let env = Env::new();
+    let new = env.copy_of_program("arcade-new");
+    assert!(
+        env.plain(&["new", "-d", "-s", "stay", "/bin/sh", "-c", "sleep 600"])
+            .status
+            .success()
+    );
+    let listing = String::from_utf8_lossy(&env.plain(&["list-panes"]).stdout).to_string();
+    let pane = listing.split('\t').next().unwrap().to_string();
+    let mut command = Command::new(ARCADE);
+    command
+        .args(["wait", "-t", &pane, "--output", "never", "--ready"])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for entry in env.env() {
+        let (k, v) = entry.split_once('=').unwrap();
+        command.env(k, v);
+    }
+    let mut child = command.spawn().unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut first = String::new();
+    stderr.read_line(&mut first).unwrap();
+    assert_eq!(first.trim(), "ready");
+    let upgraded = env.upgrade_to(&new);
+    assert!(upgraded.status.success(), "{}", text(&upgraded));
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the wait hung through the upgrade"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut message = String::new();
+    std::io::Read::read_to_string(&mut stderr, &mut message).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(5), "{message}");
+    assert!(message.contains("run it again"), "{message}");
+    // The pane is still there, and a wait on it works with the new program.
+    let again = env.plain(&[
+        "wait",
+        "-t",
+        &pane,
+        "--output",
+        "never",
+        "--timeout",
+        "300ms",
+    ]);
+    assert_eq!(again.status.code(), Some(124), "{}", text(&again));
+}

@@ -12,6 +12,9 @@ arcade-proto = { path = "../proto" }
 mio = { version = "1", features = ["os-poll", "net", "os-ext"] }
 libc = "0.2"
 memchr = "2"
+# Linear-time matching (no backtracking), with a size limit on what a pattern may compile to: the
+# patterns of `arcade wait` come from outside the daemon.
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 toml = { version = "1", default-features = false, features = ["parse"] }
 
 [features]

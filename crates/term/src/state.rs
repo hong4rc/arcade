@@ -91,6 +91,19 @@ impl Term {
         matches!(self.term.active_screen(), Ok(ScreenKind::Alternate))
     }
 
+    /// Run `read` while the primary screen is in place of the alternate screen that a full-screen
+    /// program shows, then put the alternate screen back (mode 47 clears nothing and saves no
+    /// cursor). `None`, and `read` not run, when the program is not on the alternate screen.
+    pub fn behind_alternate_screen<T>(&mut self, read: impl FnOnce(&Term) -> T) -> Option<T> {
+        if !self.on_alternate_screen() {
+            return None;
+        }
+        self.term.vt_write(b"\x1b[?47l");
+        let out = read(self);
+        self.term.vt_write(b"\x1b[?47h");
+        Some(out)
+    }
+
     /// Write out everything a new terminal needs to show what this one shows. Takes `&mut self`
     /// because the primary screen under a full-screen program can only be read by switching to
     /// it for a moment (mode 47 does not clear anything), and the terminal is left as it was.

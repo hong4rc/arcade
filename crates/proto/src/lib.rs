@@ -173,6 +173,32 @@ pub enum ServerMessage {
     CommandResult { ok: bool, output: String },
 }
 
+/// How a command that waits (`arcade wait`, `arcade wait-for`) talks to the daemon. It sends a
+/// [`ClientMessage::Command`] and keeps the connection open. The daemon answers with
+/// [`ServerMessage::Output`] messages whose first byte says what they are ([`WAIT_READY`],
+/// [`WAIT_TEXT`]), and ends with one [`ServerMessage::CommandResult`]: `ok` when the wait is over
+/// because its condition came true; when it is not, the text is the exit code, a tab, and the
+/// words to tell the person (a text with no code before the tab is an error, code 1).
+pub mod wait {
+    /// The daemon has the wait registered: from now on nothing that happens is missed.
+    pub const READY: u8 = b'R';
+    /// What follows the first byte is for the standard output of the command.
+    pub const TEXT: u8 = b'O';
+
+    /// An error: a bad target, a bad pattern, a limit, no daemon.
+    pub const EXIT_ERROR: u8 = 1;
+    /// Wrong use of the command.
+    pub const EXIT_USAGE: u8 = 2;
+    /// The pane closed before the condition came true.
+    pub const EXIT_PANE_CLOSED: u8 = 3;
+    /// The daemon stopped, or the connection to it was lost.
+    pub const EXIT_DAEMON_GONE: u8 = 4;
+    /// The daemon replaced its program (`arcade upgrade`); the wait did not carry over.
+    pub const EXIT_UPGRADED: u8 = 5;
+    /// The time given with `--timeout` ran out.
+    pub const EXIT_TIMEOUT: u8 = 124;
+}
+
 // ---- Encoding ----
 
 struct Writer {

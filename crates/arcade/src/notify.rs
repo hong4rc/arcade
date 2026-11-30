@@ -303,7 +303,7 @@ fn list(socket: &Path, json: bool) -> u8 {
 }
 
 /// A text as a JSON string.
-fn json_text(text: &str) -> String {
+pub(crate) fn json_text(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {

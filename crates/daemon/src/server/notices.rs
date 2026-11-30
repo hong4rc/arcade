@@ -50,7 +50,7 @@ impl Channel {
 
 /// The fields of a request over the socket, given as `key=value` words. Fields that are not
 /// known are left out, so that a field added later does not break an older daemon.
-fn fields(args: &[String]) -> HashMap<&str, &str> {
+pub(super) fn fields(args: &[String]) -> HashMap<&str, &str> {
     args.iter().filter_map(|a| a.split_once('=')).collect()
 }
 
@@ -279,6 +279,7 @@ impl Server {
     pub(super) fn signal_pane(&mut self, pane: u64, signal: Signal, channel: Channel) -> Outcome {
         let (class, source) = (signal.class, signal.source.clone());
         let fields = (signal.title.clone(), signal.message.clone());
+        self.waits_signal(pane, class, &signal.title, &signal.message);
         let outcome = self.take_signal(pane, signal);
         let result = if outcome.took_effect() || outcome == Outcome::NoIndicator {
             let sent = self.push_out(pane, class, &source, &fields.0, &fields.1);

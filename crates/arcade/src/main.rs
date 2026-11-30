@@ -5,6 +5,7 @@ mod connection;
 mod host;
 mod keytool;
 mod notify;
+mod pane_tools;
 mod restart;
 mod wait;
 
@@ -49,6 +50,35 @@ commands:
   notify log                      show what became of the latest signals
   notify list [--json]            show the notifications that wait: session, window, pane,
                                   class, source, time waited, message (nothing if none)
+  list-panes [-s <session>] [-t <window>] [--json]
+                                  one line per pane: number, session, window, position,
+                                  size, title, program in the foreground, focus
+  send-keys [-t <pane>] [-l | -H | --paste] [-N <times>] [--stdin] <key or text>...
+                                  type into a pane as the keyboard does (Enter, C-c, Up,
+                                  M-x, F5...); -l: the text as it is; -H: hexadecimal
+                                  bytes; --paste: one paste, wrapped only if the program
+                                  asked for it; at most 4 MiB in a command
+  capture-pane [-t <pane>] [-p] [-S <line>] [-E <line>] [-J] [-N] [-e] [-a]
+                                  print the text of a pane, also one that is hidden or in
+                                  a session nobody is attached to (-J: join wrapped lines,
+                                  -N: keep trailing spaces, -e: with colours, -a: the screen
+                                  behind the alternate screen; -S -: from the first line)
+  wait-for [-S | -L | -U] <channel>
+                                  wait for a signal on a channel, send one (-S), take a lock
+                                  (-L) or let it go (-U), as tmux wait-for does
+  wait [-t <pane>] <condition> [--timeout <time>] [--follow] [--ready]
+                                  wait for one condition, then exit 0; conditions:
+                                  --output <regex>  a new line that matches (printed)
+                                  --screen <regex> [--fresh]  the screen matches
+                                  --notify [<class>]  a notification came
+                                  --idle <time>     no output for that long
+                                  --exit            the program ended (prints its code)
+                                  exit codes: 124 time ran out, 3 pane closed, 4 daemon
+                                  gone, 5 daemon replaced its program, 1 error, 2 usage;
+                                  --ready prints `ready` on the error output once the
+                                  wait is registered; -t is a number, %number or
+                                  <session>:<window>[.<position>], and without it the
+                                  pane the command runs in
   version, --version              print the version
 ";
 
@@ -61,7 +91,7 @@ struct Options {
     socket: PathBuf,
 }
 
-fn usage_error(message: &str) -> u8 {
+pub(crate) fn usage_error(message: &str) -> u8 {
     eprintln!("arcade: {message}\n\n{USAGE}");
     2
 }
@@ -190,6 +220,11 @@ fn run(mut args: Vec<String>) -> u8 {
         }
         "keys" => keytool::run(rest, default_config_path()),
         "notify" => notify::run(&options.socket, rest),
+        "list-panes" => pane_tools::list_panes(&options.socket, rest),
+        "capture-pane" => pane_tools::capture_pane(&options.socket, rest),
+        "send-keys" => pane_tools::send_keys(&options.socket, rest),
+        "wait-for" => pane_tools::wait_for(&options.socket, rest),
+        "wait" => pane_tools::wait(&options.socket, rest),
         "kill-server" => simple_command(&options, "server.kill", &[], None, true),
         "kill-session" => {
             let mut args_out = Vec::new();
