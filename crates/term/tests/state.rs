@@ -177,3 +177,23 @@ fn the_screen_behind_the_alternate_screen_is_not_read_in_the_middle_of_a_sequenc
         Err(arcade_term::BehindError::NotAlternate)
     );
 }
+
+#[test]
+fn saving_the_state_does_not_cut_a_sequence_the_program_has_half_written() {
+    let mut t = new(20, 5);
+    t.feed(b"primary\r\n\x1b[?1049hX\x1b[3");
+    let state = t.save_state().unwrap();
+    t.feed(b"1mRED\x1b[0m");
+    assert_eq!(t.row_text(1), "XRED");
+    let alternate = state.alternate.expect("the alternate screen is saved");
+    assert!(String::from_utf8_lossy(&alternate).contains('X'));
+}
+
+#[test]
+fn saving_the_state_at_rest_still_saves_the_screen_under_the_program() {
+    let mut t = new(20, 5);
+    t.feed(b"primary\r\n\x1b[?1049hX");
+    let state = t.save_state().unwrap();
+    assert!(String::from_utf8_lossy(&state.primary).contains("primary"));
+    assert!(state.alternate.is_some());
+}

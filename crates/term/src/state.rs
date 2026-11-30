@@ -132,6 +132,15 @@ impl Term {
             });
         }
         let alternate = self.dump_screen()?;
+        // Mid-sequence the two switches would be written inside it and cut it (see
+        // `behind_alternate_screen`). The screen under the program is then left out: the program
+        // is on its own screen and puts the shell's back when it leaves.
+        if !self.term.is_vt_ground().unwrap_or(true) {
+            return Ok(TerminalState {
+                primary: Vec::new(),
+                alternate: Some(alternate),
+            });
+        }
         self.term.vt_write(b"\x1b[?47l");
         let primary = self.dump_screen();
         self.term.vt_write(b"\x1b[?47h");
