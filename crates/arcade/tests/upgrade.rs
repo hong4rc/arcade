@@ -1156,3 +1156,101 @@ fn a_wait_during_an_upgrade_ends_with_its_own_code_and_a_new_one_works_after() {
     ]);
     assert_eq!(again.status.code(), Some(124), "{}", text(&again));
 }
+
+/// A rehearsal whose program does not answer (the system was slow to start it, which was seen
+/// once on a busy machine) is stopped early and tried once more, and the upgrade goes through.
+#[test]
+fn a_rehearsal_that_stalls_once_is_tried_again() {
+    let env = Env::new();
+    let new = env.copy_of_program("arcade-new");
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh"])
+            .status
+            .success()
+    );
+    std::fs::write(env.socket.with_extension("fault"), "rehearsal-hang").unwrap();
+    let started = Instant::now();
+    let out = env.upgrade_to(&new);
+    assert!(out.status.success(), "{}{}", text(&out), env.log());
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    let log = env.log();
+    assert!(
+        log.contains("it had got as far as started; trying once more"),
+        "{log}"
+    );
+    assert!(env.replaced(), "{log}");
+    assert!(env.sessions().contains("main"), "{}", env.sessions());
+}
+
+/// What the author's daemon holds (four sessions' worth: twenty-one panes, each with a long
+/// history) is upgraded while the machine is busy with more work than it has processors, and
+/// the history and the panes are all still there.
+#[test]
+fn an_upgrade_of_twenty_one_panes_with_history_passes_on_a_busy_machine() {
+    let env = Env::new();
+    let fill = env.dir.join("fill.txt");
+    let lines: String = (0..20_000)
+        .map(|n| format!("\x1b[3{}m{n:06}\x1b[0m {}\n", 1 + n % 6, "x".repeat(64)))
+        .collect();
+    std::fs::write(&fill, lines).unwrap();
+    let script = format!("cat {}; echo DONE-MARK; exec cat", fill.display());
+    for n in 0..21 {
+        let name = format!("p{n}");
+        let out = env.plain(&["new", "-d", "-s", &name, "sh", "-c", &script]);
+        assert!(out.status.success(), "{}", text(&out));
+    }
+    let listing = env.plain(&["list-panes"]);
+    let panes: Vec<String> = text(&listing)
+        .lines()
+        .filter_map(|l| l.split('\t').next().map(str::to_string))
+        .collect();
+    assert_eq!(panes.len(), 21, "{}", text(&listing));
+    for pane in &panes {
+        let out = env.plain(&[
+            "wait",
+            "-t",
+            pane,
+            "--screen",
+            "DONE-MARK",
+            "--timeout",
+            "120s",
+        ]);
+        assert!(out.status.success(), "pane {pane}: {}", text(&out));
+    }
+    let new = env.copy_of_program("arcade-new");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let workers: Vec<_> = (0..std::thread::available_parallelism().map_or(8, |n| n.get()) * 2)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut x = 1u64;
+                while !stop.load(Ordering::Relaxed) {
+                    x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                }
+            })
+        })
+        .collect();
+    let out = env.upgrade_to(&new);
+    stop.store(true, Ordering::Relaxed);
+    for w in workers {
+        w.join().unwrap();
+    }
+    assert!(out.status.success(), "{}{}", text(&out), env.log());
+    assert!(env.replaced(), "{}", env.log());
+    let log = env.log();
+    assert!(log.contains("rehearsal: "), "{log}");
+    assert!(!log.contains("trying once more"), "{log}");
+    let after = env.plain(&["list-panes"]);
+    assert_eq!(text(&after).lines().count(), 21, "{}", text(&after));
+    let history = env.plain(&["capture-pane", "-t", &panes[7], "-S", "-"]);
+    let history = text(&history);
+    assert!(
+        history.contains("000000 xxxx"),
+        "the first line of the history is gone"
+    );
+    assert!(history.contains("019999 xxxx"));
+}

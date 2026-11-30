@@ -18,7 +18,7 @@
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixListener as StdListener;
@@ -51,6 +51,11 @@ const QUIESCE_WAIT: Duration = Duration::from_millis(100);
 const READY_BASE: Duration = Duration::from_secs(10);
 /// The time the rehearsal gets, with the same growth.
 const REHEARSAL_BASE: Duration = Duration::from_secs(30);
+/// The time the first try of the rehearsal gets. The work of a rehearsal is small (about 0.2
+/// seconds for 60 MB of snapshot); a try that has not answered by then is a stall of the system
+/// starting or scheduling the program, which a second try gets past (seen once, on a busy
+/// machine, with a snapshot of 1.7 MB). The second try gets the whole time.
+const REHEARSAL_FIRST: Duration = Duration::from_secs(10);
 
 /// What the program started by an upgrade is told.
 #[derive(Clone, Debug)]
@@ -877,16 +882,33 @@ impl Server {
         // The rehearsal: the new program builds everything from the snapshot, apart from
         // taking the real descriptors, and says whether it could.
         set_cloexec(snap_fd, false);
-        let rehearsal = rehearse_with(
-            &new_program,
-            &self.socket_path,
-            snap_fd,
-            REHEARSAL_BASE + scale,
-        );
+        let mut first_wait = REHEARSAL_FIRST + scale;
+        if injected_fault_is(&self.socket_path, "rehearsal-hang") {
+            first_wait = Duration::from_secs(2);
+        }
+        let mut rehearsal = rehearse_with(&new_program, &self.socket_path, snap_fd, first_wait);
+        if let Err(Failure::TooSlow(why)) = &rehearsal {
+            self.log
+                .line(&format!("rehearsal: {why}; trying once more"));
+            rehearsal = rehearse_with(
+                &new_program,
+                &self.socket_path,
+                snap_fd,
+                REHEARSAL_BASE + scale,
+            );
+        }
         set_cloexec(snap_fd, true);
         let version = match rehearsal {
-            Ok(v) => v,
-            Err(e) => {
+            Ok(r) => {
+                self.log.line(&format!(
+                    "rehearsal: {} ms from starting the program to its answer, {} ms of it in the program, snapshot {} bytes",
+                    r.total.as_millis(),
+                    r.inside.as_millis(),
+                    bytes.len()
+                ));
+                r.version
+            }
+            Err(Failure::TooSlow(e) | Failure::Refused(e)) => {
                 self.log.line(&format!("upgrade refused: {e}"));
                 return (false, format!("the new program cannot take over: {e}"));
             }
@@ -1034,9 +1056,34 @@ fn copy_program(from: &File, to: &Path) -> io::Result<()> {
     out.sync_all()
 }
 
+/// What a rehearsal reported, and how long it took.
+struct Rehearsed {
+    version: String,
+    /// From starting the program to its answer, and the part of that the program itself spent
+    /// (the rest is the system starting a program).
+    total: Duration,
+    inside: Duration,
+}
+
+/// Why a rehearsal gave no yes.
+enum Failure {
+    /// It did not answer in time.
+    TooSlow(String),
+    /// It did not start, or it said no, or it ended without an answer.
+    Refused(String),
+}
+
 /// Run `program` as a rehearsal on the snapshot and return its version when it could rebuild
-/// everything.
-fn rehearse_with(program: &Path, socket: &Path, fd: i32, wait: Duration) -> Result<String, String> {
+/// everything. The program says each step it reaches (`step <name> <milliseconds>`), so that
+/// when it does not answer in time the error says where it was, and a slow start (the system
+/// is busy starting programs) can be told from slow work.
+fn rehearse_with(
+    program: &Path,
+    socket: &Path,
+    fd: i32,
+    wait: Duration,
+) -> Result<Rehearsed, Failure> {
+    let began = Instant::now();
     let mut child = Command::new(program)
         .arg("--socket")
         .arg(socket)
@@ -1046,31 +1093,67 @@ fn rehearse_with(program: &Path, socket: &Path, fd: i32, wait: Duration) -> Resu
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("it did not start: {e}"))?;
-    let mut stdout = child.stdout.take().ok_or("no output")?;
-    let (tx, rx) = std::sync::mpsc::channel();
+        .map_err(|e| Failure::Refused(format!("it did not start: {e}")))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| Failure::Refused("no output".to_string()))?;
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        let _ = tx.send(text);
-    });
-    let text = match rx.recv_timeout(wait) {
-        Ok(text) => text,
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("the rehearsal took too long".to_string());
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
         }
-    };
-    let status = child.wait().map_err(|e| e.to_string())?;
-    let line = text.lines().last().unwrap_or("").trim();
+    });
+    let deadline = began + wait;
+    let mut step = String::from("starting the program");
+    let mut answer = None;
+    let mut inside = Duration::ZERO;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(line) => {
+                if let Some(rest) = line.strip_prefix("step ") {
+                    let mut words = rest.split(' ');
+                    step = words.next().unwrap_or("").to_string();
+                    inside = Duration::from_millis(
+                        words.next().and_then(|n| n.parse().ok()).unwrap_or(0),
+                    );
+                } else {
+                    answer = Some(line);
+                }
+            }
+            // The program ended (the reader saw its end of output).
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Failure::TooSlow(format!(
+                    "the rehearsal took too long: {:.0} s passed and it had got as far as {step}",
+                    wait.as_secs_f64()
+                )));
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| Failure::Refused(e.to_string()))?;
+    let total = began.elapsed();
+    let line = answer.unwrap_or_default();
+    let line = line.trim();
     if let Some(rest) = line.strip_prefix("ok ") {
-        return Ok(rest.split(' ').next().unwrap_or("").to_string());
+        return Ok(Rehearsed {
+            version: rest.split(' ').next().unwrap_or("").to_string(),
+            total,
+            inside,
+        });
     }
     if let Some(why) = line.strip_prefix("error ") {
-        return Err(why.to_string());
+        return Err(Failure::Refused(why.to_string()));
     }
-    Err(format!("the rehearsal ended without an answer ({status})"))
+    Err(Failure::Refused(format!(
+        "the rehearsal ended without an answer ({status})"
+    )))
 }
 
 // ---- Failures made on purpose, for the tests (debug builds only) ----
@@ -1097,6 +1180,17 @@ fn injected_fault(_socket: &Path, _only: &[&str]) -> Option<String> {
     None
 }
 
+/// Whether a test asked for this fault, without using it up.
+#[cfg(debug_assertions)]
+fn injected_fault_is(socket: &Path, kind: &str) -> bool {
+    std::fs::read_to_string(socket.with_extension("fault")).is_ok_and(|t| t.trim() == kind)
+}
+
+#[cfg(not(debug_assertions))]
+fn injected_fault_is(_socket: &Path, _kind: &str) -> bool {
+    false
+}
+
 // ---- In the new program ----
 
 fn listener_for_rehearsal(socket: &Path) -> io::Result<UnixListener> {
@@ -1111,18 +1205,32 @@ fn listener_for_rehearsal(socket: &Path) -> io::Result<UnixListener> {
 /// The answer of a rehearsal: `ok <version> <sessions> <windows> <panes> <degraded>` or
 /// `error <why>`.
 pub fn rehearse(config: &DaemonConfig, fd: i32) -> String {
+    let began = Instant::now();
+    let step = |name: &str| {
+        println!("step {name} {}", began.elapsed().as_millis());
+    };
+    step("started");
     if injected_fault(&config.socket_path, &["rehearsal-error"]).is_some() {
         return "error made on purpose by a test".to_string();
     }
+    if injected_fault(&config.socket_path, &["rehearsal-hang"]).is_some() {
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
     let result = (|| -> Result<Built, String> {
         let data = read_whole(fd).map_err(|e| format!("the snapshot cannot be read: {e}"))?;
+        step("read");
         let snap = Snapshot::decode(&data).map_err(|e| e.to_string())?;
+        step("decoded");
         let listener = listener_for_rehearsal(&config.socket_path).map_err(|e| e.to_string())?;
         let mut config = config.clone();
         config.log_path = None;
         config.config_path = None;
         let mut server = new_server(&config, listener).map_err(|e| e.to_string())?;
+        step("server");
         let built = server.restore(&snap, false);
+        step("built");
         // Nothing of the rehearsal is a real session: no process is touched on the way out.
         std::mem::forget(server);
         built
