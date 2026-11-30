@@ -172,6 +172,7 @@ impl Server {
         let id = self.next_wait;
         let waker = self.waker.clone();
         let pane = self.panes.get_mut(&pane_id).ok_or("no such pane")?;
+        let at_line_start = pane.at_line_start;
         if pane.dead && cond != "exit" && cond != "screen" {
             let message = format!(
                 "the program of pane {pane_id} ended: nothing more will come (use respawn-pane to start it again)"
@@ -183,7 +184,7 @@ impl Server {
             "output" => {
                 let regex = compile(arg, false)?;
                 pane.tap
-                    .get_or_insert_with(|| TapHandle::spawn(waker.clone()))
+                    .get_or_insert_with(|| TapHandle::spawn(waker.clone(), !at_line_start))
                     .add(id, regex);
                 Kind::Output
             }

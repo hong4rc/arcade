@@ -233,6 +233,9 @@ pub struct Tap {
     splitter: Splitter,
     matchers: Vec<Matcher>,
     hits: Vec<(u64, Vec<u8>)>,
+    /// The tap was made while a line was half printed and has seen no byte since: the splitter
+    /// does not know of that line, so a wait added now must skip the first line it ends.
+    unseen_mid_line: bool,
 }
 
 struct Matcher {
@@ -254,6 +257,15 @@ impl Tap {
             splitter: Splitter::new(),
             matchers: Vec::new(),
             hits: Vec::new(),
+            unseen_mid_line: false,
+        }
+    }
+
+    /// A tap made while the pane had printed part of a line.
+    pub fn starting_mid_line() -> Tap {
+        Tap {
+            unseen_mid_line: true,
+            ..Tap::new()
         }
     }
 
@@ -262,7 +274,7 @@ impl Tap {
         self.matchers.push(Matcher {
             wait: id,
             regex,
-            skip_first: self.splitter.mid_line(),
+            skip_first: self.unseen_mid_line || self.splitter.mid_line(),
         });
     }
 
@@ -275,10 +287,12 @@ impl Tap {
 
     /// The bytes a program wrote.
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.unseen_mid_line = false;
         let Tap {
             splitter,
             matchers,
             hits,
+            ..
         } = self;
         splitter.feed(bytes, |line| {
             for matcher in matchers.iter_mut() {
@@ -342,8 +356,9 @@ pub struct TapHandle {
 }
 
 impl TapHandle {
-    /// Start the thread. It wakes the daemon's loop (`waker`) when lines matched.
-    pub fn spawn(waker: std::sync::Arc<mio::Waker>) -> TapHandle {
+    /// Start the thread. It wakes the daemon's loop (`waker`) when lines matched. `mid_line` is
+    /// true when the pane's last byte did not end a line.
+    pub fn spawn(waker: std::sync::Arc<mio::Waker>, mid_line: bool) -> TapHandle {
         use std::sync::atomic::Ordering;
         let (tx, rx) = std::sync::mpsc::channel::<Message>();
         let shared = std::sync::Arc::new(Shared::default());
@@ -351,7 +366,11 @@ impl TapHandle {
         std::thread::Builder::new()
             .name("arcade-wait-tap".to_string())
             .spawn(move || {
-                let mut tap = Tap::new();
+                let mut tap = if mid_line {
+                    Tap::starting_mid_line()
+                } else {
+                    Tap::new()
+                };
                 // A pane that prints a lot would wake a thread that waits for each message
                 // (a system call for each read of the pane). After the first message the
                 // thread lets a few milliseconds of output gather, then takes all of it.
@@ -652,7 +671,7 @@ mod tests {
     fn the_thread_matches_lines_in_order_and_a_wait_added_mid_line_skips_that_line() {
         let poll = mio::Poll::new().unwrap();
         let waker = std::sync::Arc::new(mio::Waker::new(poll.registry(), mio::Token(0)).unwrap());
-        let mut handle = TapHandle::spawn(waker);
+        let mut handle = TapHandle::spawn(waker, false);
         handle.feed(b"old li");
         handle.push();
         handle.add(7, regex::bytes::Regex::new("^old|^new").unwrap());
@@ -669,5 +688,21 @@ mod tests {
         );
         assert!(!handle.lagged());
         assert!(handle.remove(7));
+    }
+
+    #[test]
+    fn a_tap_made_mid_line_skips_the_end_of_that_line_for_a_wait_added_before_any_byte() {
+        let poll = mio::Poll::new().unwrap();
+        let waker = std::sync::Arc::new(mio::Waker::new(poll.registry(), mio::Token(0)).unwrap());
+        let mut handle = TapHandle::spawn(waker, true);
+        handle.add(3, regex::bytes::Regex::new("^tail$|^next$").unwrap());
+        handle.feed(b"tail\nnext\n");
+        handle.flush();
+        let got: Vec<String> = handle
+            .take_hits()
+            .into_iter()
+            .map(|(_, l)| String::from_utf8(l).unwrap())
+            .collect();
+        assert_eq!(got, vec!["next".to_string()]);
     }
 }

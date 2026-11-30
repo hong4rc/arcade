@@ -206,6 +206,9 @@ struct Pane {
     sends: std::collections::VecDeque<panetools::PendingSend>,
     /// The lines of the pane's output, while a wait on them is there (see `waits`).
     tap: Option<crate::linewatch::TapHandle>,
+    /// The last byte the program wrote ended a line (or none was written yet): a wait that starts
+    /// now has no half-printed line to skip.
+    at_line_start: bool,
     /// The command that gets a copy of what the pane prints (`arcade pipe-pane`).
     pipe: Option<crate::pipeout::PipeHandle>,
     /// How many times output was read from the pane, and when the last time was.
@@ -1855,6 +1858,7 @@ impl Server {
             capture: None,
             sends: std::collections::VecDeque::new(),
             tap: None,
+            at_line_start: true,
             pipe: None,
             output_seq: 0,
             last_output: Instant::now(),
@@ -2096,6 +2100,7 @@ impl Server {
                     stage_mark!(DaemonFed);
                     pane.dirty = true;
                     pane.output_seq += 1;
+                    pane.at_line_start = matches!(buf[n - 1], b'\n' | b'\r');
                     pane.last_output = Instant::now();
                     if let Some(tap) = pane.tap.as_mut() {
                         tap.feed(&buf[..n]);

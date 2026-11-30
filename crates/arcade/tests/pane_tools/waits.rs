@@ -519,3 +519,36 @@ fn without_a_pane_to_name_a_wait_is_an_error_and_two_conditions_are_too() {
     }
     expect_no_waits(&daemon);
 }
+
+/// The first output wait of a pane starts while a line is half printed: what finishes that line
+/// is not a new line, and does not match.
+#[test]
+fn the_first_output_wait_does_not_match_the_end_of_a_line_begun_before_it() {
+    let daemon = TestDaemon::start();
+    let (_c, pane) = session_running(
+        &daemon,
+        "mid",
+        "printf 'downloading... '; sleep 2; printf 'tail\\n'; sleep 60",
+    );
+    std::thread::sleep(Duration::from_millis(700));
+    let o = run(
+        &daemon,
+        None,
+        &[
+            "wait",
+            "-t",
+            &pane.to_string(),
+            "--output",
+            "^tail$",
+            "--timeout",
+            "4s",
+        ],
+    );
+    assert_eq!(
+        code(&o),
+        124,
+        "matched the end of an old line: {:?} {:?}",
+        out(&o),
+        err(&o)
+    );
+}

@@ -633,6 +633,7 @@ impl Server {
                     capture: None,
                     sends: std::collections::VecDeque::new(),
                     tap: None,
+                    at_line_start: true,
                     pipe: None,
                     output_seq: 0,
                     last_output: Instant::now(),
