@@ -106,6 +106,8 @@ commands:
                                   the variables that follow a client that attaches
                                   ([environment] update); -s prints shell commands:
                                   eval \"$(arcade show-environment -s)\"
+  (config) [status] right = \"{cpu} {memory} {load} {time} {host} {command:name}\"
+                                  a text on the right end of the status bar; empty by default
   version, --version              print the version
 ";
 

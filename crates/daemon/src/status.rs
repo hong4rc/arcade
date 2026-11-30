@@ -132,6 +132,8 @@ pub struct StatusInfo {
     /// Round ends or plain blocks.
     pub style: TabStyle,
     pub tabs: Vec<Tab>,
+    /// The text at the right end of the bar (`[status] right`); empty for none.
+    pub right: String,
     /// Waiting for the key after the prefix key.
     pub prefix: bool,
     pub locked: bool,
@@ -832,6 +834,31 @@ fn prompt_piece(style: TabStyle, prompt: &Prompt, room: usize) -> (Vec<Cell>, us
 /// tab that shows (whole or in part) is. A bar that a prompt, a hint or a message replaces has
 /// no tabs.
 pub fn build_with_tabs(cols: u16, info: &StatusInfo) -> (Vec<Cell>, Option<u16>, Vec<TabSpan>) {
+    // The text at the right end takes its cells off the end and the rest is laid out as ever in
+    // what is left; where too little is left for the label and a tab, it is not shown.
+    if !info.right.is_empty() && info.hint.is_none() {
+        let bar = theme::style(Role::StatusBar);
+        let width = usize::from(cols);
+        let shown = cut_to_cells(info.right.trim(), width / 3);
+        let right = text_cells(&shown, bar);
+        if !right.is_empty() && width >= right.len() + 1 + RIGHT_KEEPS_LEFT {
+            let mut bare = info.clone();
+            bare.right = String::new();
+            let (mut cells, cursor, spans) =
+                build_with_tabs_of(cols - right.len() as u16 - 1, &bare);
+            cells.push(blank(bar));
+            cells.extend(right);
+            return (cells, cursor, spans);
+        }
+    }
+    build_with_tabs_of(cols, info)
+}
+
+/// The least room the left side keeps (the session's label and a tab) before the right text is
+/// left out.
+const RIGHT_KEEPS_LEFT: usize = 24;
+
+fn build_with_tabs_of(cols: u16, info: &StatusInfo) -> (Vec<Cell>, Option<u16>, Vec<TabSpan>) {
     let width = usize::from(cols);
     let bar = theme::style(Role::StatusBar);
     // The key hint is a line made to fit the whole width of the bar, so it takes the whole row.
@@ -844,7 +871,7 @@ pub fn build_with_tabs(cols: u16, info: &StatusInfo) -> (Vec<Cell>, Option<u16>,
     if info.message.is_some() && info.prompt.is_none() {
         let mut bare = info.clone();
         bare.message = None;
-        let (mut cells, cursor, mut spans) = build_with_tabs(cols, &bare);
+        let (mut cells, cursor, mut spans) = build_with_tabs_of(cols, &bare);
         // One blank cell before it keeps it apart from what is left of a tab under its edge.
         let (message, _) = message_cells(info, (width / 2).saturating_sub(1));
         if message.is_empty() {
@@ -1202,6 +1229,7 @@ mod tests {
                     command: None,
                 },
             ],
+            right: String::new(),
             prefix: false,
             locked: false,
             recording: false,
@@ -1214,6 +1242,50 @@ mod tests {
             prompt: None,
             hint: None,
         }
+    }
+
+    #[test]
+    fn the_right_text_takes_the_end_of_the_bar_and_leaves_the_rest_as_it_was() {
+        let plain = info();
+        let mut with = info();
+        with.right = "12% 40% 09:41".to_string();
+        let (a, _, spans_a) = build_with_tabs(80, &plain);
+        let (b, _, spans_b) = build_with_tabs(80, &with);
+        assert_eq!(b.len(), 80);
+        let line = text(&b);
+        assert!(line.ends_with("12% 40% 09:41"), "{line}");
+        // The left side is what a bar of the width that is left would be.
+        let left = 80 - "12% 40% 09:41".len() - 1;
+        let (narrow, _, spans_n) = build_with_tabs(left as u16, &plain);
+        assert_eq!(text(&b[..left]), text(&narrow));
+        assert_eq!(spans_b.len(), spans_n.len());
+        // With no right text nothing differs from the bar as it always was.
+        let mut empty = info();
+        empty.right = String::new();
+        assert_eq!(text(&build_with_tabs(80, &empty).0), text(&a));
+        assert_eq!(spans_a.len(), build_with_tabs(80, &empty).2.len());
+    }
+
+    #[test]
+    fn the_right_text_is_left_out_where_the_label_and_a_tab_would_not_keep_their_room() {
+        let mut with = info();
+        with.right = "12% 40% 09:41".to_string();
+        let plain = info();
+        for cols in [20u16, 30, 36] {
+            assert_eq!(
+                text(&build_with_tabs(cols, &with).0),
+                text(&build_with_tabs(cols, &plain).0),
+                "{cols}"
+            );
+        }
+        // A long text is cut to a third of the bar.
+        with.right = "x".repeat(100);
+        let line = text(&build_with_tabs(90, &with).0);
+        assert!(
+            line.trim_end().ends_with('…') || line.contains('…'),
+            "{line}"
+        );
+        assert!(line.matches('x').count() <= 30, "{line}");
     }
 
     #[test]

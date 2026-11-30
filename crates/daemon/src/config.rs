@@ -297,6 +297,8 @@ pub struct Config {
     /// Whether an `arcade` that attaches and finds the daemon older than itself asks it to
     /// continue as that arcade first (`[upgrade] auto`).
     pub upgrade_auto: bool,
+    /// The right side of the status bar (`[status] right`).
+    pub status_right: crate::statusright::RightConfig,
     /// The variables a client that attaches hands to the panes made after it
     /// (`[environment] update`).
     pub environment_update: Vec<String>,
@@ -330,6 +332,7 @@ impl Default for Config {
             scroll_position: true,
             prevent_sleep: true,
             upgrade_auto: true,
+            status_right: crate::statusright::RightConfig::default(),
             environment_update: DEFAULT_UPDATE_ENVIRONMENT
                 .iter()
                 .map(|n| (*n).to_string())
@@ -1001,8 +1004,111 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
         match section {
             "keys" => read_keys(&mut r, table, &mut config),
             "status" => {
+                let mut right_at = 0usize;
                 for (n, v) in table.iter() {
                     match n.get_ref().as_ref() {
+                        "right" => {
+                            if let Some(text) = r.string("right", v) {
+                                right_at = v.span().start;
+                                match crate::statusright::Template::parse(text) {
+                                    Ok(t) if text.is_empty() => {
+                                        let _ = t;
+                                        config.status_right.template = None;
+                                    }
+                                    Ok(t) => config.status_right.template = Some(t),
+                                    Err(e) => r.error(v.span().start, format!("right: {e}")),
+                                }
+                            }
+                        }
+                        "time-format" => {
+                            if let Some(text) = r.string("time-format", v) {
+                                config.status_right.time_format = text.to_string();
+                            }
+                        }
+                        "right-interval" => {
+                            if let Some(text) = r.string("right-interval", v) {
+                                match crate::statusright::parse_duration(text) {
+                                    Ok(d) if d >= crate::statusright::MIN_INTERVAL => {
+                                        config.status_right.interval = d;
+                                    }
+                                    Ok(_) => r.error(
+                                        v.span().start,
+                                        "right-interval is at least 1s".to_string(),
+                                    ),
+                                    Err(e) => {
+                                        r.error(v.span().start, format!("right-interval: {e}"))
+                                    }
+                                }
+                            }
+                        }
+                        "command" => {
+                            if let Some(commands) = r.table("command", v) {
+                                for (cname, cv) in commands.iter() {
+                                    let name = cname.get_ref().as_ref().to_string();
+                                    let Some(spec) = r.table("command", cv) else {
+                                        continue;
+                                    };
+                                    let mut run = None;
+                                    let mut interval = crate::statusright::DEFAULT_COMMAND_INTERVAL;
+                                    let mut timeout = crate::statusright::DEFAULT_COMMAND_TIMEOUT;
+                                    for (k, kv) in spec.iter() {
+                                        let key = k.get_ref().as_ref();
+                                        match key {
+                                            "run" => run = r.string("run", kv).map(str::to_string),
+                                            "interval" | "timeout" => {
+                                                let Some(text) = r.string(key, kv) else {
+                                                    continue;
+                                                };
+                                                match crate::statusright::parse_duration(text) {
+                                                    Ok(d)
+                                                        if d
+                                                            >= crate::statusright::MIN_INTERVAL =>
+                                                    {
+                                                        if key == "interval" {
+                                                            interval = d;
+                                                        } else {
+                                                            timeout = d;
+                                                        }
+                                                    }
+                                                    Ok(_) => r.error(
+                                                        kv.span().start,
+                                                        format!("{key} is at least 1s"),
+                                                    ),
+                                                    Err(e) => r.error(
+                                                        kv.span().start,
+                                                        format!("{key}: {e}"),
+                                                    ),
+                                                }
+                                            }
+                                            other => r.error(
+                                                k.span().start,
+                                                unknown_key(
+                                                    "status.command",
+                                                    other,
+                                                    &["run", "interval", "timeout"],
+                                                ),
+                                            ),
+                                        }
+                                    }
+                                    match run {
+                                        Some(run) if !run.trim().is_empty() => {
+                                            config.status_right.commands.push(
+                                                crate::statusright::CommandSpec {
+                                                    name,
+                                                    run,
+                                                    interval,
+                                                    timeout,
+                                                },
+                                            );
+                                        }
+                                        _ => r.error(
+                                            cv.span().start,
+                                            format!("command {name} needs run = \"...\""),
+                                        ),
+                                    }
+                                }
+                            }
+                        }
                         "position" => {
                             config.status_position = match r.string("position", v) {
                                 Some("bottom") => StatusPosition::Bottom,
@@ -1175,9 +1281,25 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                                     "state",
                                     "blink",
                                     "blink-interval",
+                                    "right",
+                                    "time-format",
+                                    "right-interval",
+                                    "command",
                                 ],
                             ),
                         ),
+                    }
+                }
+                if let Some(template) = &config.status_right.template {
+                    for name in template.commands() {
+                        if !config.status_right.commands.iter().any(|c| c.name == name) {
+                            r.error(
+                                right_at,
+                                format!(
+                                    "right uses {{command:{name}}} but there is no [status.command.{name}]"
+                                ),
+                            );
+                        }
                     }
                 }
             }
@@ -1446,6 +1568,44 @@ nav = "hnei"
 [status]
 position = "top"
 "#;
+
+    #[test]
+    fn the_right_side_is_empty_by_default_and_is_read_with_its_commands() {
+        assert!(Config::default().status_right.template.is_none());
+        assert!(
+            parse("[status]\nright = \"\"\n")
+                .unwrap()
+                .status_right
+                .template
+                .is_none()
+        );
+        let c = parse(
+            "[status]\nright = \"{cpu} {command:git} {time}\"\ntime-format = \"%H\"\nright-interval = \"2s\"\n[status.command.git]\nrun = \"echo hi\"\ninterval = \"3s\"\n",
+        )
+        .unwrap();
+        assert!(c.status_right.template.is_some());
+        assert_eq!(c.status_right.time_format, "%H");
+        assert_eq!(c.status_right.interval, std::time::Duration::from_secs(2));
+        assert_eq!(
+            c.status_right.commands[0].interval,
+            std::time::Duration::from_secs(3)
+        );
+        assert_eq!(
+            c.status_right.commands[0].timeout,
+            crate::statusright::DEFAULT_COMMAND_TIMEOUT
+        );
+        for bad in [
+            "[status]\nright = \"{nope}\"\n",
+            "[status]\nright-interval = \"500s5\"\n",
+            "[status]\nright-interval = \"0s\"\n",
+            "[status]\nright = \"{command:x}\"\n",
+            "[status.command.x]\ninterval = \"5s\"\n",
+            "[status.command.x]\nrun = \"true\"\ninterval = \"0s\"\n",
+            "[status.command.x]\nrun = \"true\"\nrunn = \"1\"\n",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn the_environment_to_update_has_tmux_names_and_can_be_replaced() {

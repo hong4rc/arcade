@@ -121,6 +121,7 @@ fn status_info(
                 command: window_command(config, panes, w),
             })
             .collect(),
+        right: String::new(),
         prefix: s.key_state.prefix_active(),
         locked: s.key_state.locked,
         recording: s
@@ -697,6 +698,7 @@ impl Server {
                     hint,
                 );
                 info.notice_sessions = notice_sessions;
+                info.right = self.status_right.text().to_string();
                 let dim = blink_dim;
                 let number = number_phase;
                 let ((cells, prompt_cursor, spans), seen) =

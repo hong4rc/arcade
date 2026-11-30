@@ -261,3 +261,43 @@ fn window_numbers_follow_the_base_index_and_the_renumber_setting() {
     let ok = client.wait_until(WAIT, |c| format!("{} ", c.status_row()).contains(" 1 "));
     assert!(ok, "{}", client.status_row());
 }
+
+#[test]
+fn the_right_side_of_the_bar_shows_fields_and_a_command_and_follows_a_reload() {
+    let dir = config_dir();
+    let file = dir.join("config.toml");
+    std::fs::write(
+        &file,
+        "[status]\nright = \"L{load} <{command:probe}>\"\nright-interval = \"1s\"\n[status.command.probe]\nrun = \"echo marker-one\"\ninterval = \"1s\"\n",
+    )
+    .unwrap();
+    let daemon = daemon_with(&file);
+    let mut client = daemon
+        .attach(AttachOptions::new().size(100, 30).named("right"))
+        .unwrap();
+    client.wait_for_prompt().unwrap();
+    let ok = client.wait_until(WAIT, |c| c.status_row().contains("<marker-one>"));
+    assert!(ok, "no command text:\n{}", client.screen_text());
+    let bar = client.status_row();
+    assert!(bar.contains(" right "), "the left side is kept: {bar}");
+    assert!(bar.trim_end().ends_with("<marker-one>"), "{bar}");
+
+    std::fs::write(&file, "[status]\nright = \"\"\n").unwrap();
+    let (ok, why) = run(&daemon, "arcade.reload-config", &[]);
+    assert!(ok, "{why}");
+    let ok = client.wait_until(WAIT, |c| !c.status_row().contains("marker-one"));
+    assert!(ok, "the right side stayed:\n{}", client.screen_text());
+}
+
+#[test]
+fn a_right_side_that_is_not_set_leaves_the_bar_as_it_was() {
+    let daemon = TestDaemon::start();
+    let mut client = daemon
+        .attach(AttachOptions::new().size(100, 30).named("plain"))
+        .unwrap();
+    client.wait_for_prompt().unwrap();
+    assert!(client.status_row().contains(" plain "));
+    // Nothing is drawn after the tab: no figure and no time.
+    let bar = client.status_row();
+    assert!(!bar.contains('%') && !bar.contains(':'), "{bar}");
+}

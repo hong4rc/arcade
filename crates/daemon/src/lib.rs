@@ -54,6 +54,8 @@ mod snapshot;
 #[cfg(feature = "stage-timing")]
 pub mod stage;
 mod status;
+pub mod statusright;
+mod sysstat;
 mod theme;
 mod tree;
 mod width;

@@ -1205,6 +1205,10 @@ impl Server {
     fn apply_config(&mut self, new: Config) {
         let layout_changed = new.status_position != self.config.status_position;
         let underline_changed = new.links.underline != self.config.links.underline;
+        if new.status_right != self.config.status_right {
+            self.status_right =
+                crate::statusright::Engine::new(&new.status_right, Some(self.waker.clone()));
+        }
         self.keymap = new.keymap();
         if let Some(lines) = new.scrollback_lines {
             self.scrollback_lines = lines;

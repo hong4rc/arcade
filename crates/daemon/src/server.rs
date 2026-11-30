@@ -731,6 +731,8 @@ struct Server {
     /// The process that keeps the machine awake, while there is one; and whether it was asked
     /// to end (so that its ending is not a surprise).
     sleep_guard: Option<(crate::power::SleepGuard, bool)>,
+    /// The right side of the status bar; inert when `[status] right` is not set.
+    status_right: crate::statusright::Engine,
 }
 
 /// The number the exit of the sleep guard is reported under, in place of a pane's.
@@ -771,6 +773,7 @@ fn new_server(config: &DaemonConfig, mut listener: UnixListener) -> io::Result<S
         None => config.config.clone(),
     };
     let scrollback_lines = settings.scrollback_lines.unwrap_or(config.scrollback_lines);
+    let status_right = crate::statusright::Engine::new(&settings.status_right, Some(waker.clone()));
     let program_path = std::env::current_exe().ok();
     let mut server = Server {
         poll,
@@ -809,6 +812,7 @@ fn new_server(config: &DaemonConfig, mut listener: UnixListener) -> io::Result<S
         startup_message,
         clipboard: Clipboard::default(),
         sleep_guard: None,
+        status_right,
         // Held open from the start: an install may replace or remove the file later, and the
         // copy that an upgrade keeps for going back is made from this descriptor.
         program_file: program_path.as_deref().and_then(|p| File::open(p).ok()),
@@ -969,6 +973,7 @@ impl Server {
             self.wake_progress_expiry();
             self.wake_info_expiry();
             self.wake_glances();
+            self.wake_status_right();
             self.wake_blink();
             self.tick_drag_scrolls();
             self.send_frames();
@@ -1049,6 +1054,9 @@ impl Server {
             consider(t);
         }
         if let Some(t) = self.glance_due() {
+            consider(t);
+        }
+        if let Some(t) = self.status_right.deadline() {
             consider(t);
         }
         for s in self.sessions.values() {
@@ -2152,6 +2160,18 @@ impl Server {
             );
         }
         ended
+    }
+
+    /// The right side of the bar: look at what is due, and draw the bars again when its text
+    /// changed.
+    fn wake_status_right(&mut self) {
+        if self.status_right.poll(Instant::now()) {
+            for s in self.sessions.values_mut() {
+                if s.client.is_some() {
+                    s.chrome_dirty = true;
+                }
+            }
+        }
     }
 
     /// Say a thing about a pane in `arcade window log`, under the session that holds it.
