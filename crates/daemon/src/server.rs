@@ -768,6 +768,8 @@ struct Server {
     stopping: Option<Instant>,
     /// The commands of `pipe-pane` and of the status bar that run now.
     helper_commands: crate::pipeout::Running,
+    /// An upgrade that waits for the new program's first run.
+    warming: Option<upgrade::Warming>,
     killed_hard: bool,
     ever_had_session: bool,
     empty_since: Option<Instant>,
@@ -858,6 +860,7 @@ fn new_server(config: &DaemonConfig, mut listener: UnixListener) -> io::Result<S
         cause: None,
         stopping: None,
         helper_commands,
+        warming: None,
         killed_hard: false,
         ever_had_session: false,
         empty_since: None,
@@ -1022,6 +1025,7 @@ impl Server {
             }
             // (3) Processes that ended.
             self.finish_exited_panes();
+            self.continue_upgrade();
             self.wake_waits();
             // (4) Screen updates.
             self.wake_name_checks();
@@ -1517,11 +1521,13 @@ impl Server {
 
     fn command_from_client(&mut self, id: u64, name: &str, args: &[String], pane: Option<u64>) {
         if name == "server.upgrade" {
-            // Does not come back when it works: the program is replaced.
-            let (ok, output) = self.upgrade(id, args);
-            self.send(id, &ServerMessage::CommandResult { ok, output });
-            if let Some(c) = self.clients.get_mut(&id) {
-                c.close_after_flush = true;
+            // Does not come back when it works: the program is replaced. The answer to a refusal
+            // that comes later is sent by `continue_upgrade`.
+            if let Some((ok, output)) = self.upgrade(id, args) {
+                self.send(id, &ServerMessage::CommandResult { ok, output });
+                if let Some(c) = self.clients.get_mut(&id) {
+                    c.close_after_flush = true;
+                }
             }
             return;
         }
@@ -1565,6 +1571,7 @@ impl Server {
                 let _ = self.poll.registry().deregister(&mut client.stream);
                 self.targets.remove(&(id as usize));
                 self.forget_client_waits(id);
+                self.forget_client_upgrade(id);
                 for pane in self.panes.values_mut() {
                     pane.sends.retain(|send| send.client != id);
                 }

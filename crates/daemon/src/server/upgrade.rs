@@ -57,6 +57,14 @@ const REHEARSAL_BASE: Duration = Duration::from_secs(30);
 /// machine, with a snapshot of 1.7 MB). The second try gets the whole time.
 const REHEARSAL_FIRST: Duration = Duration::from_secs(10);
 
+/// An upgrade whose new program is being run once before the rehearsal.
+pub(super) struct Warming {
+    client: u64,
+    args: Vec<String>,
+    pid: u32,
+    done: Arc<AtomicBool>,
+}
+
 /// What the program started by an upgrade is told.
 #[derive(Clone, Debug)]
 pub struct Resume {
@@ -880,9 +888,104 @@ impl Server {
         self.reap_clients();
     }
 
-    /// `server.upgrade`: replace this program by the one at `args[0]`. Returns only when the
-    /// upgrade did not happen (the reason is the answer); on success it does not return.
-    pub(super) fn upgrade(&mut self, requester: u64, args: &[String]) -> (bool, String) {
+    /// `server.upgrade`: replace this program by the one at `args[0]`. The new program is run
+    /// once first (the system may take minutes to scan a program that is new to it, and the
+    /// rehearsal's time limit is no place to wait that out) while the daemon goes on serving;
+    /// the upgrade itself follows when that run has ended ([`Server::continue_upgrade`]). Gives
+    /// the answer now when the upgrade is refused at once, and `None` when it comes later; on
+    /// success it never comes, the program being replaced.
+    pub(super) fn upgrade(&mut self, requester: u64, args: &[String]) -> Option<(bool, String)> {
+        let Some(path) = args.first().filter(|a| !a.starts_with("--")) else {
+            return Some((false, "no program given".to_string()));
+        };
+        if self.warming.is_some() {
+            return Some((
+                false,
+                "another upgrade is being prepared: try again when it has ended".to_string(),
+            ));
+        }
+        let new_program = match check_program(Path::new(path)) {
+            Ok(p) => p,
+            Err(e) => return Some((false, e)),
+        };
+        let started = Command::new(&new_program)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn();
+        let Ok(mut child) = started else {
+            // The rehearsal will say why it cannot be run.
+            return Some(self.upgrade_now(requester, args));
+        };
+        self.log.line(&format!(
+            "running {} once before the rehearsal; the daemon goes on serving",
+            new_program.display()
+        ));
+        let (pid, done) = (child.id(), Arc::new(AtomicBool::new(false)));
+        let (finished, waker) = (done.clone(), self.waker.clone());
+        let waiting = std::thread::Builder::new()
+            .name("arcade-upgrade-warm".to_string())
+            .spawn(move || {
+                let _ = child.wait();
+                finished.store(true, Ordering::Release);
+                let _ = waker.wake();
+            });
+        if waiting.is_err() {
+            // SAFETY: the process group of the child just started, which nobody has waited for.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+            return Some(self.upgrade_now(requester, args));
+        }
+        self.warming = Some(Warming {
+            client: requester,
+            args: args.to_vec(),
+            pid,
+            done,
+        });
+        None
+    }
+
+    /// The run of the new program has ended: go on with the upgrade, and answer its client when
+    /// it did not happen. Does nothing while the run goes on.
+    pub(super) fn continue_upgrade(&mut self) {
+        if !self
+            .warming
+            .as_ref()
+            .is_some_and(|w| w.done.load(Ordering::Acquire))
+        {
+            return;
+        }
+        let Some(warming) = self.warming.take() else {
+            return;
+        };
+        if !self.clients.contains_key(&warming.client) {
+            return;
+        }
+        let (ok, output) = self.upgrade_now(warming.client, &warming.args);
+        self.send(warming.client, &ServerMessage::CommandResult { ok, output });
+        if let Some(c) = self.clients.get_mut(&warming.client) {
+            c.close_after_flush = true;
+        }
+    }
+
+    /// A client is gone: an upgrade it asked for, still preparing, is given up.
+    pub(super) fn forget_client_upgrade(&mut self, client: u64) {
+        if self.warming.as_ref().is_some_and(|w| w.client == client)
+            && let Some(warming) = self.warming.take()
+        {
+            // SAFETY: the process group of the run, which the thread of the run waits for.
+            unsafe {
+                libc::kill(-(warming.pid as i32), libc::SIGKILL);
+            }
+            self.log
+                .line("upgrade given up: the client that asked for it is gone");
+        }
+    }
+
+    fn upgrade_now(&mut self, requester: u64, args: &[String]) -> (bool, String) {
         let force = args.iter().any(|a| a == "--force");
         let Some(path) = args.first().filter(|a| !a.starts_with("--")) else {
             return (false, "no program given".to_string());

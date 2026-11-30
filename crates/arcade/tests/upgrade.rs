@@ -1614,3 +1614,57 @@ fn an_upgrade_is_refused_while_a_send_keys_is_still_sending() {
     let upgraded = env.upgrade_to(&new);
     assert!(upgraded.status.success(), "{}", text(&upgraded));
 }
+
+/// The first run of a new program can take very long (the system scans a program it has not seen).
+/// The daemon runs it once before the rehearsal, with no limit, and goes on serving meanwhile: the
+/// screens, the keys and the commands all answer during the wait, and the upgrade goes through.
+#[test]
+fn a_new_program_that_stalls_on_its_first_run_does_not_stop_the_daemon() {
+    let env = Env::new();
+    let count = env.dir.join("runs");
+    let slow = env.dir.join("arcade-slow");
+    // The first run is the one of the `arcade upgrade` command, which asks for the version
+    // itself; the second is the daemon's, and stalls.
+    std::fs::write(
+        &slow,
+        format!(
+            "#!/bin/sh\nn=$(cat {c} 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > {c}\nif [ $n -eq 2 ]; then sleep 20; fi\nexec {real} \"$@\"\n",
+            c = count.display(),
+            real = ARCADE
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh", "-c", "sleep 600"])
+            .status
+            .success()
+    );
+    let mut client = env.client("main", 100, 30);
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        let upgrading = scope.spawn(|| env.upgrade_to(&slow));
+        std::thread::sleep(Duration::from_secs(3));
+        let mut slowest = Duration::ZERO;
+        while started.elapsed() < Duration::from_secs(15) {
+            let before = Instant::now();
+            let o = env.plain(&["list-panes"]);
+            assert!(o.status.success(), "{}", text(&o));
+            client.send(b"a");
+            slowest = slowest.max(before.elapsed());
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(
+            slowest < Duration::from_secs(2),
+            "the daemon stood still for {slowest:?} while the new program started"
+        );
+        assert!(
+            !env.replaced(),
+            "the upgrade came before the first run ended"
+        );
+        let out = upgrading.join().unwrap();
+        assert!(out.status.success(), "{}\n{}", text(&out), env.log());
+    });
+    assert!(env.replaced(), "{}", env.log());
+    assert!(env.sessions().contains("main"), "{}", env.sessions());
+}
