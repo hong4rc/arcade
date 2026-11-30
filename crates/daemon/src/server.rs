@@ -1130,7 +1130,9 @@ impl Server {
         if let Some(t) = self.glance_due() {
             consider(t);
         }
-        if let Some(t) = self.status_right.deadline() {
+        if self.anyone_looks()
+            && let Some(t) = self.status_right.deadline()
+        {
             consider(t);
         }
         for s in self.sessions.values() {
@@ -2268,10 +2270,17 @@ impl Server {
         ended
     }
 
+    /// Whether some session has a client attached.
+    fn anyone_looks(&self) -> bool {
+        self.sessions.values().any(|s| s.client.is_some())
+    }
+
     /// The right side of the bar: look at what is due, and draw the bars again when its text
     /// changed.
     fn wake_status_right(&mut self) {
-        if self.status_right.poll(Instant::now()) {
+        // Nothing is measured or run for a bar nobody sees (as tmux runs `#()` only when it
+        // draws); the first turn after a client attaches catches up.
+        if self.anyone_looks() && self.status_right.poll(Instant::now()) {
             for s in self.sessions.values_mut() {
                 if s.client.is_some() {
                     s.chrome_dirty = true;

@@ -1668,3 +1668,54 @@ fn a_new_program_that_stalls_on_its_first_run_does_not_stop_the_daemon() {
     assert!(env.replaced(), "{}", env.log());
     assert!(env.sessions().contains("main"), "{}", env.sessions());
 }
+
+/// The right side of the status bar is looked at, and its commands run, only while some session
+/// has a client to see it (as tmux runs `#()` only when it draws).
+#[test]
+fn a_status_command_runs_only_while_someone_is_attached() {
+    let env = Env::new();
+    let counter = env.dir.join("runs");
+    env.set_config(&format!(
+        "[status]\nright = \"{{command:c}}\"\nright-interval = \"1s\"\n[status.command.c]\nrun = \"echo x >> {}; echo ok\"\ninterval = \"1s\"\ntimeout = \"5s\"\n",
+        counter.display()
+    ));
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh", "-c", "sleep 600"])
+            .status
+            .success()
+    );
+    let runs = |file: &Path| {
+        std::fs::read_to_string(file)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    // The session was made by a client that left at once; a run begun in that moment may be
+    // finishing.
+    std::thread::sleep(Duration::from_millis(1500));
+    let at_rest = runs(&counter);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(
+        runs(&counter),
+        at_rest,
+        "the command ran with nobody attached"
+    );
+    let client = env.client("main", 100, 30);
+    let started = Instant::now();
+    while runs(&counter) < at_rest + 2 {
+        assert!(
+            started.elapsed() < WAIT,
+            "the command never ran for an attached client"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop(client);
+    std::thread::sleep(Duration::from_millis(1500));
+    let after_detach = runs(&counter);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        runs(&counter),
+        after_detach,
+        "the command went on running after the client left"
+    );
+}
