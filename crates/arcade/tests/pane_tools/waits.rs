@@ -598,3 +598,35 @@ fn closing_a_pane_whose_output_is_still_being_matched_does_not_stop_the_daemon()
         "a command waited {slowest:?} for the daemon"
     );
 }
+
+/// Twenty waits on the screen of a pane that draws without pause do not slow the daemon down for
+/// the person using another pane: commands go on answering fast.
+#[test]
+fn many_screen_waits_on_a_pane_that_draws_all_the_time_do_not_slow_the_daemon() {
+    let daemon = TestDaemon::start();
+    let (_c, pane) = session_running(
+        &daemon,
+        "draw",
+        "while :; do printf '\\033[H'; i=0; while [ $i -lt 24 ]; do printf 'line %d xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n' $i; i=$((i+1)); done; done",
+    );
+    let waits: Vec<Background> = (0..20)
+        .map(|_| waiting(&daemon, pane, &["--screen", "never-appears"]))
+        .collect();
+    std::thread::sleep(Duration::from_millis(500));
+    let began = Instant::now();
+    let mut slowest = Duration::ZERO;
+    while began.elapsed() < Duration::from_secs(4) {
+        let before = Instant::now();
+        let o = run(&daemon, None, &["list-panes"]);
+        assert_eq!(code(&o), 0, "{}", err(&o));
+        slowest = slowest.max(before.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for w in waits {
+        w.kill();
+    }
+    assert!(
+        slowest < Duration::from_millis(250),
+        "a command waited {slowest:?} for the daemon"
+    );
+}
