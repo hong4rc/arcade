@@ -82,6 +82,8 @@ pub enum SelectionKind {
     Char,
     /// Whole lines, a line that was broken over several rows counted as one.
     Line,
+    /// The cells between two columns over a run of rows, each row its own line.
+    Rect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -832,6 +834,7 @@ impl Copy {
                     }
                 };
             }
+            CopyCommand::RectangleToggle => self.toggle_rectangle(),
             CopyCommand::Cancel => {
                 if self.selection.take().is_some() {
                     self.dirty = true;
@@ -1069,6 +1072,7 @@ impl Copy {
                     };
                     found.push(JumpMatch {
                         cells,
+            Some(SelectionKind::Rect) => CopyState::VisualBlock,
                         label_at,
                         label: None,
                     });
@@ -1261,6 +1265,39 @@ impl Copy {
                 } else {
                     found.iter().rev().find(|(from, _)| *from < self.col)
                 }
+    /// As tmux's `rectangle-toggle`: a selection of another kind becomes a rectangle with the same
+    /// anchor, a rectangle becomes a selection by character again, and with no selection one
+    /// begins as a rectangle.
+    fn toggle_rectangle(&mut self) {
+        self.selection = match self.selection {
+            Some(s) if s.kind == SelectionKind::Rect => Some(Selection {
+                kind: SelectionKind::Char,
+                ..s
+            }),
+            Some(s) => Some(Selection {
+                kind: SelectionKind::Rect,
+                ..s
+            }),
+            None => Some(Selection {
+                kind: SelectionKind::Rect,
+                row: self.row,
+                col: self.col,
+            }),
+        };
+        self.dirty = true;
+    }
+
+    /// The columns of a rectangle selection, first and last, whichever way it was made.
+    fn rect_columns(&self) -> Option<(usize, usize)> {
+        let sel = self.selection?;
+        (sel.kind == SelectionKind::Rect).then(|| {
+            (
+                usize::from(sel.col.min(self.col)),
+                usize::from(sel.col.max(self.col)),
+            )
+        })
+    }
+
             } else if step == total {
                 // Back at the start row: the part the first look left out.
                 if forward {
@@ -1422,10 +1459,47 @@ impl Copy {
                     for (from, to) in matches_in(&line, pattern) {
                         for cell in &mut line.cells[usize::from(from)..usize::from(to)] {
                             cell.style = mark;
+        if let Some((lo, hi)) = self.rect_columns() {
+            // A wide character is taken when its first half is inside the columns, so one cut
+            // by the left edge is left out (its second half draws nothing and has no text).
+            let pieces: Vec<String> = (r1..=r2)
+                .map(|row| {
+                    let line = self.line_at(src, row);
+                    let to = (hi + 1).min(line.cells.len());
+                    let piece = if lo < to {
+                        cells_text(&line.cells[lo..to])
+                    } else {
+                        String::new()
+                    };
+                    piece.trim_end().to_string()
+                })
+                .collect();
+            return Some(pieces.join("\n"));
+        }
                         }
                     }
                 }
-                if let Some((r1, c1, r2, c2)) = span
+                if let (Some((r1, _, r2, _)), Some((lo, hi))) = (span, self.rect_columns()) {
+                    if (r1..=r2).contains(&row) && !line.cells.is_empty() {
+                        let len = line.cells.len();
+                        let last = hi.min(len - 1);
+                        let mut from = lo.min(len);
+                        if line
+                            .cells
+                            .get(from)
+                            .is_some_and(|c| c.width == arcade_term::CellWidth::SpacerTail)
+                        {
+                            from += 1;
+                        }
+                        let mut to = last + 1;
+                        if line.cells[last].width == arcade_term::CellWidth::Wide {
+                            to += 1;
+                        }
+                        for cell in &mut line.cells[from.min(len)..to.min(len)] {
+                            cell.style = mark;
+                        }
+                    }
+                } else if let Some((r1, c1, r2, c2)) = span
                     && (r1..=r2).contains(&row)
                 {
                     let len = line.cells.len();
@@ -2663,3 +2737,87 @@ mod tests {
         assert_eq!(view[1][3].style, Style::default());
     }
 }
+
+    fn marked_columns(c: &Copy, src: &Rows, row: usize) -> Vec<usize> {
+        let mark = theme::style(Role::Selection);
+        let view = c.view(src);
+        view[row - c.top]
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| cell.style == mark)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    #[test]
+    fn a_rectangle_takes_the_same_columns_of_every_row_and_trims_each_row() {
+        let src = rows(&["abcdefgh", "ijk mnop", "qrstuvwx"]);
+        let mut c = copy_at(&src, 0, 1);
+        run(&mut c, &src, &[CopyCommand::RectangleToggle]);
+        assert_eq!(c.state(), crate::status::CopyState::VisualBlock);
+        c.go(&src, 2, 3);
+        assert_eq!(c.selected_text(&src).unwrap(), "bcd\njk\nrst");
+        assert_eq!(marked_columns(&c, &src, 1), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_rectangle_made_backwards_is_the_same_rectangle() {
+        let src = rows(&["abcdefgh", "ijklmnop", "qrstuvwx"]);
+        let mut c = copy_at(&src, 2, 3);
+        run(&mut c, &src, &[CopyCommand::RectangleToggle]);
+        c.go(&src, 0, 1);
+        assert_eq!(c.selected_text(&src).unwrap(), "bcd\njkl\nrst");
+    }
+
+    #[test]
+    fn a_rectangle_does_not_join_the_rows_of_a_broken_line() {
+        let src = rows(&["abcdefgh", "+ijklmnop"]);
+        let mut c = copy_at(&src, 0, 2);
+        run(&mut c, &src, &[CopyCommand::RectangleToggle]);
+        c.go(&src, 1, 4);
+        assert_eq!(c.selected_text(&src).unwrap(), "cde\nklm");
+    }
+
+    #[test]
+    fn a_rectangle_keeps_wide_characters_whole_and_a_cut_one_out() {
+        // Columns: a=0 漢=1,2 b=3 字=4,5 c=6; second row all narrow.
+        let src = rows(&["a漢b字c", "0123456"]);
+        let mut c = copy_at(&src, 0, 1);
+        c.show_position = false;
+        run(&mut c, &src, &[CopyCommand::RectangleToggle]);
+        c.go(&src, 1, 3);
+        // The wide character at the left edge is in; the row below has the same columns.
+        assert_eq!(c.selected_text(&src).unwrap(), "漢b\n123");
+        assert_eq!(marked_columns(&c, &src, 0), vec![1, 2, 3]);
+        // A rectangle that ends on the first half of a wide character takes the whole of it.
+        let mut c = copy_at(&src, 0, 3);
+        c.show_position = false;
+        run(&mut c, &src, &[CopyCommand::RectangleToggle]);
+        c.go(&src, 1, 4);
+        assert_eq!(c.selected_text(&src).unwrap(), "b字\n34");
+        assert_eq!(marked_columns(&c, &src, 0), vec![3, 4, 5]);
+        // A wide character cut in half by the left edge is not taken, and not half-drawn.
+        let mut c = copy_at(&src, 1, 2);
+        c.show_position = false;
+        run(&mut c, &src, &[CopyCommand::RectangleToggle]);
+        c.go(&src, 0, 3);
+        assert_eq!(c.selected_text(&src).unwrap(), "b\n23");
+        assert_eq!(marked_columns(&c, &src, 0), vec![3]);
+    }
+
+    #[test]
+    fn toggling_the_rectangle_keeps_the_anchor_and_turns_the_other_kinds_into_it() {
+        let src = rows(&["abcdefgh", "ijklmnop"]);
+        let mut c = copy_at(&src, 0, 1);
+        run(&mut c, &src, &[CopyCommand::SelectChar]);
+        c.go(&src, 1, 3);
+        assert_eq!(c.selected_text(&src).unwrap(), "bcdefgh\nijkl");
+        run(&mut c, &src, &[CopyCommand::RectangleToggle]);
+        assert_eq!(c.selected_text(&src).unwrap(), "bcd\njkl");
+        run(&mut c, &src, &[CopyCommand::RectangleToggle]);
+        assert_eq!(c.state(), crate::status::CopyState::Visual);
+        assert_eq!(c.selected_text(&src).unwrap(), "bcdefgh\nijkl");
+        run(&mut c, &src, &[CopyCommand::SelectLine]);
+        run(&mut c, &src, &[CopyCommand::RectangleToggle]);
+        assert_eq!(c.selected_text(&src).unwrap(), "bcd\njkl");
+    }

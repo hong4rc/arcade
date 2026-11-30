@@ -744,6 +744,7 @@ impl Keymap {
         bind(t, ctrl('d'), "copy.half-page-down", &[], false);
         bind(t, ctrl('b'), "copy.page-up", &[], false);
         bind(t, ctrl('f'), "copy.page-down", &[], false);
+        bind(t, ctrl('v'), "copy.rectangle-toggle", &[], false);
         bind(
             t,
             plain(Code::Named(Named::PageUp)),
@@ -1020,6 +1021,7 @@ mod tests {
             ("ctrl+d", "copy.half-page-down"),
             ("ctrl+b", "copy.page-up"),
             ("ctrl+f", "copy.page-down"),
+            ("ctrl+v", "copy.rectangle-toggle"),
             ("pageup", "copy.page-up"),
             ("pagedown", "copy.page-down"),
             ("/", "copy.search-forward"),

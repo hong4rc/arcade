@@ -82,6 +82,7 @@ const COPY_COMMANDS: &[&str] = &[
     "copy.line-end",
     "copy.select-char",
     "copy.select-line",
+    "copy.rectangle-toggle",
     "copy.yank",
     "copy.yank-stay",
     "copy.search-next",

@@ -44,10 +44,10 @@ fn bar(client: &TestClient) -> String {
     format!("{} ", client.status_row())
 }
 
-/// The word on the bar that says the pane is in copy mode: `COPY`, or `VISUAL` and `V-LINE`
-/// while a selection is active, or `JUMP` while a jump is open.
+/// The word on the bar that says the pane is in copy mode: `COPY`, or `VISUAL`, `V-LINE` and
+/// `V-BLOCK` while a selection is active, or `JUMP` while a jump is open.
 fn copy_word(bar: &str) -> Option<&'static str> {
-    ["COPY", "VISUAL", "V-LINE", "JUMP"]
+    ["COPY", "VISUAL", "V-LINE", "V-BLOCK", "JUMP"]
         .into_iter()
         .find(|w| bar.contains(&format!(" {w} ")) || bar.trim_end().ends_with(&format!(" {w}")))
 }
@@ -804,4 +804,80 @@ fn prefix_then_o_copies_one_line_about_the_pane_in_focus() {
     assert!(text.contains(&format!("pane {pane} ")), "{text}");
     assert!(text.starts_with("arcade "), "{text}");
     message_has(&mut client, "copied");
+}
+
+const CTRL_V: &[u8] = b"\x1b[118;5u";
+
+#[test]
+fn control_v_makes_a_rectangle_and_the_copy_has_one_trimmed_line_per_row() {
+    let daemon = quiet_daemon();
+    let mut client = client(&daemon);
+    client.type_line("printf 'abcdefgh\\nij  mnop\\nqrstuvwx\\n'");
+    client.wait_for_row("qrstuvwx").unwrap();
+    enter(&mut client);
+    search(&mut client, false, "abcdefgh");
+    client.wait_for_row("abcdefgh").unwrap();
+    client.send(b"l");
+    client.send(CTRL_V);
+    assert!(client.wait_until(WAIT, |c| bar(c).contains(" V-BLOCK")));
+    client.send(b"jjll");
+    client.send(b"y");
+    wait_clipboard(&mut client, 1);
+    assert_eq!(client.clipboard_writes, vec![b"bcd\nj\nrst".to_vec()]);
+    assert!(left_copy_mode(&mut client));
+}
+
+#[test]
+fn control_v_again_goes_back_to_a_selection_by_character() {
+    let daemon = quiet_daemon();
+    let mut client = client(&daemon);
+    client.type_line("printf 'abcdefgh\\nijklmnop\\n'");
+    client.wait_for_row("ijklmnop").unwrap();
+    enter(&mut client);
+    search(&mut client, false, "abcdefgh");
+    client.wait_for_row("abcdefgh").unwrap();
+    client.send(CTRL_V);
+    assert!(client.wait_until(WAIT, |c| bar(c).contains(" V-BLOCK")));
+    client.send(CTRL_V);
+    assert!(client.wait_until(WAIT, |c| bar(c).contains(" VISUAL")));
+    client.send(b"jll");
+    client.send(b"y");
+    wait_clipboard(&mut client, 1);
+    assert_eq!(client.clipboard_writes, vec![b"abcdefgh\nijk".to_vec()]);
+}
+
+#[test]
+fn a_rectangle_over_wide_characters_takes_each_one_whole() {
+    let daemon = quiet_daemon();
+    let mut client = client(&daemon);
+    client.type_line("printf 'a漢b字c\\n0123456\\n'");
+    client.wait_for_row("0123456").unwrap();
+    enter(&mut client);
+    search(&mut client, false, "a漢b字c");
+    client.wait_for_row("a漢b字c").unwrap();
+    client.send(b"l");
+    client.send(CTRL_V);
+    client.send(b"jll");
+    client.send(b"y");
+    wait_clipboard(&mut client, 1);
+    assert_eq!(
+        client.clipboard_writes,
+        vec!["漢b\n123".as_bytes().to_vec()]
+    );
+}
+
+#[test]
+fn the_rectangle_command_has_a_name_and_works_from_inside_a_pane() {
+    let daemon = quiet_daemon();
+    let mut client = client(&daemon);
+    let pane = client.focused_pane_id();
+    let (ok, _) = daemon.command_from(Some(pane), "copy.enter", &[]).unwrap();
+    assert!(ok);
+    let (ok, _) = daemon
+        .command_from(Some(pane), "copy.rectangle-toggle", &[])
+        .unwrap();
+    assert!(ok);
+    assert!(client.wait_until(WAIT, |c| bar(c).contains(" V-BLOCK")));
+    let (ok, output) = daemon.command_from(Some(pane), "copy.exit", &[]).unwrap();
+    assert!(ok, "{output}");
 }

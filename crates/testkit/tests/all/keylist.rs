@@ -335,6 +335,22 @@ fn the_filter_finds_by_key_and_by_command_and_drops_the_empty_groups() {
 }
 
 #[test]
+fn the_rectangle_command_is_listed_with_control_v_in_copy_mode() {
+    let daemon = TestDaemon::start();
+    let mut client = open_at(&daemon, 200, 70);
+    type_filter(&mut client, "copy.rectangle-toggle");
+    let rows = body(&client);
+    let row = rows
+        .iter()
+        .find(|r| r.contains("copy.rectangle-toggle"))
+        .unwrap_or_else(|| panic!("{rows:?}"));
+    assert!(
+        row.to_lowercase().contains("ctrl+v") || row.contains("C-v"),
+        "{row}"
+    );
+}
+
+#[test]
 fn the_keys_of_copy_mode_and_of_the_lists_are_found_by_typing_and_are_not_run() {
     let daemon = TestDaemon::start();
     let mut client = open_at(&daemon, 200, 70);

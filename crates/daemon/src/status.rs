@@ -120,6 +120,8 @@ pub enum CopyState {
     Visual,
     /// A selection by line is active.
     VisualLine,
+    /// A selection by rectangle is active.
+    VisualBlock,
     /// A jump is open, with what was typed so far.
     Jump(String),
 }
@@ -913,6 +915,7 @@ fn build_with_tabs_of(cols: u16, info: &StatusInfo) -> (Vec<Cell>, Option<u16>, 
         Some(CopyState::Normal) => words.push("COPY".to_string()),
         Some(CopyState::Visual) => select_word = Some("VISUAL".to_string()),
         Some(CopyState::VisualLine) => select_word = Some("V-LINE".to_string()),
+        Some(CopyState::VisualBlock) => select_word = Some("V-BLOCK".to_string()),
         Some(CopyState::Jump(typed)) => select_word = Some(format!("JUMP {typed}")),
     }
     let mut shown_words: Vec<(&str, Role)> = words
@@ -1526,6 +1529,7 @@ mod tests {
             (CopyState::Normal, "COPY"),
             (CopyState::Visual, "VISUAL"),
             (CopyState::VisualLine, "V-LINE"),
+            (CopyState::VisualBlock, "V-BLOCK"),
             (CopyState::Jump("ab".into()), "JUMP ab"),
         ] {
             let mut i = info();

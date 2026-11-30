@@ -29,6 +29,8 @@ pub enum CopyCommand {
     SearchPrevious,
     SelectChar,
     SelectLine,
+    /// Make the selection a rectangle, or a selection by character again (tmux `rectangle-toggle`).
+    RectangleToggle,
     Yank,
     YankStay,
     OpenLink,
@@ -213,6 +215,10 @@ const NAMES: &[(&str, Command)] = &[
     ),
     ("copy.select-char", Command::Copy(CopyCommand::SelectChar)),
     ("copy.select-line", Command::Copy(CopyCommand::SelectLine)),
+    (
+        "copy.rectangle-toggle",
+        Command::Copy(CopyCommand::RectangleToggle),
+    ),
     ("copy.yank", Command::Copy(CopyCommand::Yank)),
     ("copy.yank-stay", Command::Copy(CopyCommand::YankStay)),
     ("copy.open-link", Command::Copy(CopyCommand::OpenLink)),

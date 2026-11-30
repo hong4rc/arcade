@@ -225,6 +225,7 @@ These keys do not repeat: hold the modifier and press again.
 | `/` / `?` | Search forward / backward |
 | `n` / `N` | Next / previous search result |
 | `v` / `V` | Start selecting by character / by line. The same key again drops the selection; the other one keeps the starting point and changes the kind (`V` after `v` takes whole rows from the starting row to the cursor row, `v` after `V` goes back to characters) |
+| `Ctrl+v` (`copy.rectangle-toggle`) | Select a rectangle: the cells between the columns of the starting point and of the cursor, over all the rows between them (see "Rectangle selection" below). With a selection of another kind it keeps the starting point and makes it a rectangle; again, it goes back to a selection by character; with no selection it starts one |
 | `y` | Copy the selection and leave (`Enter` does nothing in copy mode, so it cannot copy by accident; bind it in `[keys.copy]` if you want it to) |
 | `Y` | Copy the selection and stay in copy mode |
 | `o` | Open the link under the cursor (see "Links" below); copy mode goes on |
@@ -234,9 +235,11 @@ These keys do not repeat: hold the modifier and press again.
 | `q`, `Enter` | Leave (nothing is copied; with a selection too) |
 | `Esc` | Cancel (drop the selection, or leave if nothing is selected) |
 
+**Rectangle selection.** `Ctrl+v` (the command `copy.rectangle-toggle`, which you can bind to another key in `[keys.copy]`) selects a rectangle, as tmux does with `rectangle-toggle`: the cells between the column of the starting point and the column of the cursor, whichever is left, on every row from the starting row to the cursor row. The copy has one line per row, even where the terminal had broken one long line over several rows, and the spaces at the end of each row are left off. A character that takes two columns (Chinese, Japanese, many emoji) is taken whole when its first column is inside the rectangle; one that is cut in two by the left edge is left out, and it is not drawn half selected. Moving the cursor, searching and jumping change the rectangle as they change any selection. `Ctrl+v` works only inside copy mode.
+
 **Where you are in the history.** A pane in copy mode (also when the wheel scrolled it) shows `[above/history]` at the right end of its first row, as tmux does: how many lines the view is above the bottom, over how many lines of history there are. At the bottom of copy mode it says `[0/<history>]`, so the mark does not come and go while you move; at the top of the history both numbers are the same. Each scrolled pane has its own mark. It is drawn over the view only: it is never selected, copied, searched, or counted by a jump, and a pane too narrow for it shows none. It is drawn again only when a number changes, and it costs nothing while a pane is at the bottom outside copy mode. `[scrollback] show-position = false` turns it off. A pane that is out of focus and wears the mark of a notification (section 5.8) keeps that last cell for it, and the position mark ends one cell before.
 
-**Which state copy mode is in.** The word at the right end of the status bar says it: `COPY` while you only move, `VISUAL` while a selection by character is active, `V-LINE` while a selection by line is active, and `JUMP` followed by what you typed while a jump is open.
+**Which state copy mode is in.** The word at the right end of the status bar says it: `COPY` while you only move, `VISUAL` while a selection by character is active, `V-LINE` while a selection by line is active, `V-BLOCK` while a rectangle is active, and `JUMP` followed by what you typed while a jump is open.
 
 **Colours in copy mode.** Copy mode uses the same Catppuccin Frappe colours as the status bar, not the 16 colours of your terminal's theme: a selection and the cells a search finds are dark text on sapphire, the `[above/history]` mark and the cells a jump matches are dark text on yellow (as the bar's questions are), and the label of a jump match is bold dark text on red. Each reads at a contrast of 4.5 or more.
 
@@ -686,4 +689,4 @@ arcade kill-pane -t "$pane"
 Things that belong to Phase 1 or to the design but are not in the current build:
 
 - Mouse: double click to select a word, triple click to select a line, an option to copy on release.
-- For after Phase 1: several clients on one session (a second client entering replaces the first), saving and restoring sessions after the daemon stops, rectangle selection, changing layouts by mouse, themes.
+- For after Phase 1: several clients on one session (a second client entering replaces the first), saving and restoring sessions after the daemon stops, changing layouts by mouse, themes.
