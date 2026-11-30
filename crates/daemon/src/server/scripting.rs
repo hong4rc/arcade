@@ -387,6 +387,25 @@ impl Server {
                 }
                 Ok(out)
             }
+            "script.environment" => {
+                let session = self.session_target(&f)?;
+                let env = &self.sessions.get(&session).ok_or("no such session")?.env;
+                let shell = f.contains_key("shell");
+                let mut out = String::new();
+                for name in &self.config.environment_update {
+                    let prefix = format!("{name}=");
+                    let value = env.iter().find_map(|e| e.strip_prefix(&prefix));
+                    match (value, shell) {
+                        (Some(v), false) => out.push_str(&format!("{name}={v}\n")),
+                        (None, false) => out.push_str(&format!("-{name}\n")),
+                        (Some(v), true) => {
+                            out.push_str(&format!("{name}={}; export {name};\n", shell_quote(v)));
+                        }
+                        (None, true) => out.push_str(&format!("unset {name};\n")),
+                    }
+                }
+                Ok(out)
+            }
             "script.display" => {
                 let ctx = self.pane_target(&f)?;
                 let text = f.get("format").ok_or("no format given")?;
@@ -404,9 +423,21 @@ fn plain_field(text: &str) -> String {
         .collect()
 }
 
+/// A word for a shell, in single quotes.
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_is_quoted_for_a_shell() {
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote(""), "''");
+    }
 
     #[test]
     fn sizes_are_cells_or_percentages() {

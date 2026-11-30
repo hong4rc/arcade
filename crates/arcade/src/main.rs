@@ -99,6 +99,10 @@ commands:
   display-message -p [-t <pane>] <format>
                                   print a format: {session} {number} {name} {title}
                                   {program} {directory} {pane} {size}
+  show-environment [-t <session>] [-s]
+                                  the variables that follow a client that attaches
+                                  ([environment] update); -s prints shell commands:
+                                  eval \"$(arcade show-environment -s)\"
   version, --version              print the version
 ";
 
@@ -257,6 +261,7 @@ fn run(mut args: Vec<String>) -> u8 {
         "list-sessions" => script_tools::list_sessions(&options.socket, rest),
         "list-windows" => script_tools::list_windows(&options.socket, rest),
         "display-message" => script_tools::display_message(&options.socket, rest),
+        "show-environment" => script_tools::show_environment(&options.socket, rest),
         "kill-server" => simple_command(&options, "server.kill", &[], None, true),
         "kill-session" => {
             let mut args_out = Vec::new();

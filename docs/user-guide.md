@@ -112,6 +112,7 @@ The option `--socket <path>`, placed first on the command line, uses another soc
 | `arcade resize-pane [-t <pane>] [-x <cols>] [-y <rows>] [-L\|-R\|-U\|-D [<cells>]] [-Z]` | Set the size of a pane, move its divider, or zoom it (`-Z` toggles) |
 | `arcade list-sessions [--json]`, `list-windows [-t <session>] [--json]` | One line per session (name, windows, panes, `attached`), or per window (session, number, name, panes, `*` for the one shown) |
 | `arcade display-message -p [-t <pane>] <format>` | Print a format filled in for a pane: `{session}`, `{number}` and `{name}` (of its window), `{title}`, `{program}`, `{directory}` (the whole path), `{pane}`, `{size}` |
+| `arcade show-environment [-t <session>] [-s]` | Print the variables of `[environment] update` as the session has them now (`NAME=value`, or `-NAME` when it has none). `-s` prints shell commands instead: `eval "$(arcade show-environment -s)"` refreshes an old shell. Section 5.18 |
 | `arcade notify list [--json]` | Print the notifications that wait, one per line: session, window number and name, pane, class, source, time waited, message (nothing, and exit 0, when none wait; `--json` for scripts). It only reads (section 5.9) |
 | `arcade run <command> [<argument>...]` | Run a named command (for example `session.detach`), meant for scripts. `arcade run session.new [<name>]` makes a session in the directory of the pane it is run from (a script with no pane: the directory of the session in use) and, when run inside an Arcade pane, switches that screen to it, as `arcade new` does; from a script outside Arcade it only makes it |
 | `arcade config check [--host kitty\|legacy] [<file>]` | Check a configuration file and list its errors, then the bindings that cannot work on the terminal (see 5.11), without a daemon |
@@ -345,6 +346,7 @@ TOML format. A misspelled key is reported with a suggestion ("did you mean ...")
 | `[links] underline` | Draw the cells of a hidden link that is passed on with a dotted underline, unless the program underlined them | `true` |
 | `[links] command` | The program that opens a link with `o` in copy mode, as a list of words; the address is added as the last word | `["open"]` on macOS, `["xdg-open"]` elsewhere |
 | `[upgrade] auto` | An `arcade` that attaches and finds the running daemon older than itself first asks the daemon to continue as this arcade (see 5.13); `false` only prints a hint | `true` |
+| `[environment] update` | The variables a client that attaches hands over to the panes made after it (see 5.18). A list of names; it replaces the default | `DISPLAY`, `KRB5CCNAME`, `SSH_ASKPASS`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, `SSH_CONNECTION`, `WINDOWID`, `XAUTHORITY` (tmux's list) and `TERM_PROGRAM` |
 | `[power] prevent-sleep` | Keep the machine from sleeping on its own while idle, as long as the daemon runs | `true` |
 | `[notification] auto-jump` | Go to the pane that sent a notification out when the terminal window gets the focus back; off by default (section 5.8) | `false` |
 | `[notification] tab-mark` | The mark of a notification on the tab of its window (section 5.8) | `true` |
@@ -634,6 +636,8 @@ pane=$(arcade split-window -h -l 40% -d -P -c "$PWD" 'make watch')
 arcade wait -t "$pane" --output 'ready' --timeout 2m && arcade capture-pane -t "$pane" -S -5
 arcade kill-pane -t "$pane"
 ```
+
+**5.18 The environment of new panes follows the client that attaches.** Every time a client attaches to a session, the variables listed in `[environment] update` take the values that client has, and a variable the client does not have is taken away from the session. Panes made afterwards (new windows and splits) start with that environment, so a new shell after a reattach over SSH sees the new `SSH_AUTH_SOCK`, not a dead one. A shell that is already running is not touched, and a variable that is not on the list stays as it was when the session was made. `arcade show-environment` prints the values; run `eval "$(arcade show-environment -s)"` in a shell that has been alive since before the reattach to refresh it. Without `-t` it speaks of the session of the pane it runs in; outside a pane it needs `-t`.
 
 ## 6. Not built yet
 

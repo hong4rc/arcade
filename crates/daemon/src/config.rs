@@ -19,6 +19,20 @@ use crate::keymap::{Binding, Keymap, KeysConfig, Table, normalize, parse_key};
 
 pub const DEFAULT_TAB_FORMAT: &str = "{name}";
 pub const DEFAULT_TITLE_FORMAT: &str = "{session}:{number} {name} \u{b7} {title}";
+/// The variables that follow a client that attaches: tmux's list of `update-environment`, and
+/// `TERM_PROGRAM`.
+pub const DEFAULT_UPDATE_ENVIRONMENT: &[&str] = &[
+    "DISPLAY",
+    "KRB5CCNAME",
+    "SSH_ASKPASS",
+    "SSH_AUTH_SOCK",
+    "SSH_AGENT_PID",
+    "SSH_CONNECTION",
+    "WINDOWID",
+    "XAUTHORITY",
+    "TERM_PROGRAM",
+];
+
 pub const TAB_FIELDS: &[Field] = &[Field::Name, Field::Title, Field::Program, Field::Directory];
 pub const TITLE_FIELDS: &[Field] = &[
     Field::Session,
@@ -283,6 +297,9 @@ pub struct Config {
     /// Whether an `arcade` that attaches and finds the daemon older than itself asks it to
     /// continue as that arcade first (`[upgrade] auto`).
     pub upgrade_auto: bool,
+    /// The variables a client that attaches hands to the panes made after it
+    /// (`[environment] update`).
+    pub environment_update: Vec<String>,
     pub on_session_end: OnSessionEnd,
     pub notification: NotificationConfig,
     /// The file sets `repeat-window-ms` or a binding with `repeat = true`: both are accepted
@@ -313,6 +330,10 @@ impl Default for Config {
             scroll_position: true,
             prevent_sleep: true,
             upgrade_auto: true,
+            environment_update: DEFAULT_UPDATE_ENVIRONMENT
+                .iter()
+                .map(|n| (*n).to_string())
+                .collect(),
             on_session_end: OnSessionEnd::Switch,
             notification: NotificationConfig::default(),
             timed_repeat_ignored: false,
@@ -1218,6 +1239,40 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                     }
                 }
             }
+            "environment" => {
+                for (n, v) in table.iter() {
+                    match n.get_ref().as_ref() {
+                        "update" => match v.get_ref() {
+                            DeValue::Array(items) => {
+                                let mut names = Vec::new();
+                                for item in items.iter() {
+                                    let Some(word) = r.string("update", item) else {
+                                        continue;
+                                    };
+                                    if word.is_empty()
+                                        || word.contains(|c: char| c == '=' || c.is_whitespace())
+                                    {
+                                        r.error(
+                                            item.span().start,
+                                            format!("\"{word}\" is not the name of a variable"),
+                                        );
+                                    } else if !names.iter().any(|n| n == word) {
+                                        names.push(word.to_string());
+                                    }
+                                }
+                                config.environment_update = names;
+                            }
+                            _ => r.error(v.span().start, "update must be a list of variable names"),
+                        },
+                        other => {
+                            r.error(
+                                n.span().start,
+                                unknown_key("environment", other, &["update"]),
+                            );
+                        }
+                    }
+                }
+            }
             "upgrade" => {
                 for (n, v) in table.iter() {
                     match n.get_ref().as_ref() {
@@ -1360,6 +1415,7 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                         "scrollback",
                         "clipboard",
                         "power",
+                        "environment",
                         "upgrade",
                         "session",
                         "notification",
@@ -1390,6 +1446,25 @@ nav = "hnei"
 [status]
 position = "top"
 "#;
+
+    #[test]
+    fn the_environment_to_update_has_tmux_names_and_can_be_replaced() {
+        let defaults = Config::default().environment_update;
+        for name in ["SSH_AUTH_SOCK", "DISPLAY", "TERM_PROGRAM", "WINDOWID"] {
+            assert!(defaults.iter().any(|n| n == name), "{name}");
+        }
+        let c = parse("[environment]\nupdate = [\"A\", \"B\", \"A\"]\n").unwrap();
+        assert_eq!(c.environment_update, ["A", "B"]);
+        assert!(
+            parse("[environment]\nupdate = []\n")
+                .unwrap()
+                .environment_update
+                .is_empty()
+        );
+        assert!(parse("[environment]\nupdate = [\"A=b\"]\n").is_err());
+        assert!(parse("[environment]\nupdate = \"A\"\n").is_err());
+        assert!(parse("[environment]\nupdte = []\n").is_err());
+    }
 
     #[test]
     fn links_are_underlined_unless_the_file_says_not() {

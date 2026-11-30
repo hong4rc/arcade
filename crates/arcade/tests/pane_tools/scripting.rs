@@ -551,3 +551,90 @@ fn display_message_fills_the_fields_and_keeps_the_text_around_an_empty_one() {
     let why = fails(&daemon, None, &["display-message", "-t", &p, "{pane}"]);
     assert!(why.contains("-p"), "{why}");
 }
+
+fn env_with(extra: &[&str]) -> Vec<String> {
+    let mut env = vec![
+        "PATH=/usr/bin:/bin:/usr/sbin:/sbin".to_string(),
+        "HOME=/tmp".to_string(),
+        "LANG=en_US.UTF-8".to_string(),
+    ];
+    env.extend(extra.iter().map(|e| e.to_string()));
+    env
+}
+
+fn attach_with_env(
+    daemon: &TestDaemon,
+    existing: bool,
+    extra: &[&str],
+) -> arcade_testkit::TestClient {
+    let mut options = arcade_testkit::AttachOptions::new()
+        .size(100, 30)
+        .command(&["sh", "-c", "sleep 60"]);
+    options = if existing {
+        options.existing(Some("main"))
+    } else {
+        options.named("main")
+    };
+    options.env = Some(env_with(extra));
+    daemon.attach(options).expect("attach")
+}
+
+#[test]
+fn an_attach_hands_its_variables_to_the_panes_made_after_it_and_takes_away_the_ones_it_lacks() {
+    let daemon = TestDaemon::start();
+    let mut first = attach_with_env(
+        &daemon,
+        false,
+        &["SSH_AUTH_SOCK=/one", "DISPLAY=:0", "KEEP=old"],
+    );
+    let pane = panes(&daemon)[0].id;
+    let shows = "echo \"[$SSH_AUTH_SOCK][$DISPLAY][$KEEP]\"; sleep 60";
+    let a = number(&ok(
+        &daemon,
+        None,
+        &["new-window", "-t", "main", "-d", "-P", "sh", "-c", shows],
+    ));
+    let text = capture_until(&daemon, &a.to_string(), &[], |t| t.contains('['));
+    assert!(text.contains("[/one][:0][old]"), "{text}");
+    first.detach();
+    // Attach again: another socket, no DISPLAY, and a variable that is not on the list.
+    let _second = attach_with_env(&daemon, true, &["SSH_AUTH_SOCK=/two", "KEEP=new"]);
+    let b = number(&ok(
+        &daemon,
+        None,
+        &["new-window", "-t", "main", "-d", "-P", "sh", "-c", shows],
+    ));
+    let text = capture_until(&daemon, &b.to_string(), &[], |t| t.contains('['));
+    assert!(
+        text.contains("[/two][][old]"),
+        "listed ones follow the client, others stay: {text}"
+    );
+    // The pane that was running does not change; a stale shell can ask for the new values.
+    let early = capture_until(&daemon, &a.to_string(), &[], |t| t.contains('['));
+    assert!(early.contains("[/one][:0][old]"), "{early}");
+    let plain = ok(&daemon, Some(pane), &["show-environment"]);
+    assert!(plain.contains("SSH_AUTH_SOCK=/two\n"), "{plain}");
+    assert!(plain.contains("-DISPLAY\n"), "{plain}");
+    let shell = ok(&daemon, Some(pane), &["show-environment", "-s"]);
+    assert!(
+        shell.contains("SSH_AUTH_SOCK='/two'; export SSH_AUTH_SOCK;\n"),
+        "{shell}"
+    );
+    assert!(shell.contains("unset DISPLAY;\n"), "{shell}");
+    assert!(!shell.contains("KEEP"), "{shell}");
+    let why = fails(&daemon, None, &["show-environment"]);
+    assert!(why.contains("-t"), "{why}");
+    assert_eq!(
+        ok(&daemon, None, &["show-environment", "-t", "main"]),
+        plain
+    );
+}
+
+#[test]
+fn the_list_of_variables_is_the_one_the_configuration_gives() {
+    let daemon =
+        TestDaemon::start_with(|c| c.config.environment_update = vec!["MY_VAR".to_string()]);
+    let _c = attach_with_env(&daemon, false, &["MY_VAR=1", "SSH_AUTH_SOCK=/one"]);
+    let listed = ok(&daemon, None, &["show-environment", "-t", "main"]);
+    assert_eq!(listed, "MY_VAR=1\n");
+}

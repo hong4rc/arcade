@@ -383,3 +383,30 @@ pub fn display_message(socket: &Path, args: &[String]) -> u8 {
         Err(code) => code,
     }
 }
+
+/// `arcade show-environment [-t <session>] [-s]`: what the variables of `[environment] update`
+/// are in a session now. `-s` prints shell commands that set them.
+pub fn show_environment(socket: &Path, args: &[String]) -> u8 {
+    let parsed = match parse(args, &["-s"], &["-t"]) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    if !parsed.rest.is_empty() {
+        return usage("show-environment takes no arguments besides -t and -s");
+    }
+    let mut request_args = Vec::new();
+    if let Some(t) = parsed.value("-t") {
+        request_args.push(format!("target={t}"));
+    }
+    own_arg(socket, &mut request_args);
+    if parsed.has("-s") {
+        request_args.push("shell=1".to_string());
+    }
+    match call(socket, "environment", request_args) {
+        Ok(text) => {
+            emit(text.as_bytes());
+            0
+        }
+        Err(code) => code,
+    }
+}

@@ -1532,7 +1532,26 @@ impl Server {
                 return;
             }
         };
+        self.update_environment(session_id, &request.env);
         self.bind_client(id, session_id, cols, rows);
+    }
+
+    /// A client attaches: the variables of `[environment] update` take the values it has, and a
+    /// variable it does not have is taken away, so that the panes made from now on see what the
+    /// terminal in front of the person sees (an `SSH_AUTH_SOCK` that is no longer there would
+    /// only mislead). A shell that is running is not touched.
+    fn update_environment(&mut self, session_id: u64, from_client: &[String]) {
+        let names = self.config.environment_update.clone();
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return;
+        };
+        for name in &names {
+            let prefix = format!("{name}=");
+            session.env.retain(|e| !e.starts_with(&prefix));
+            if let Some(entry) = from_client.iter().find(|e| e.starts_with(&prefix)) {
+                session.env.push(entry.clone());
+            }
+        }
     }
 
     /// Why an attach request is refused when it comes from a pane of the session it asks for: the
