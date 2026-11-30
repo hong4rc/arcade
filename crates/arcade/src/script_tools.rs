@@ -410,3 +410,31 @@ pub fn show_environment(socket: &Path, args: &[String]) -> u8 {
         Err(code) => code,
     }
 }
+
+/// `arcade pipe-pane [-t <pane>] [-o] [<shell command>]`: a copy of what the pane prints goes to
+/// the command; without a command the copy stops.
+pub fn pipe_pane(socket: &Path, args: &[String]) -> u8 {
+    let parsed = match parse(args, &["-o", "-O", "-I"], &["-t"]) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    if parsed.has("-I") {
+        return usage(
+            "-I is not supported: a command cannot type into a pane this way (use send-keys)",
+        );
+    }
+    let pane = match target(socket, parsed.value("-t")) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    let mut request_args = vec![format!("target={pane}")];
+    if parsed.has("-o") {
+        request_args.push("only=1".to_string());
+    }
+    request_args.push("--".to_string());
+    request_args.extend(parsed.rest.iter().cloned());
+    match call(socket, "pipe-pane", request_args) {
+        Ok(_) => 0,
+        Err(code) => code,
+    }
+}

@@ -595,6 +595,7 @@ impl Server {
                     capture: None,
                     sends: std::collections::VecDeque::new(),
                     tap: None,
+                    pipe: None,
                     output_seq: 0,
                     last_output: Instant::now(),
                     exit_code: None,

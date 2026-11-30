@@ -70,6 +70,8 @@ pub struct Tab {
     pub text: Vec<TabPiece>,
     pub current: bool,
     pub zoomed: bool,
+    /// A pane of the window has its output copied into a command (`arcade pipe-pane`).
+    pub piped: bool,
     /// The most urgent notification among the window's panes.
     pub notice: Option<Class>,
     /// The progress report of the window's focused pane, or else of another pane of it.
@@ -277,6 +279,12 @@ fn tab_cells_with(tab: &Tab, pieces: &[TabPiece], info: &StatusInfo) -> Vec<Cell
     if tab.zoomed {
         text.extend(text_cells(
             &format!(" {}", theme::symbol(Symbol::Zoomed)),
+            name,
+        ));
+    }
+    if tab.piped {
+        text.extend(text_cells(
+            &format!(" {}", theme::symbol(Symbol::Piped)),
             name,
         ));
     }
@@ -1178,6 +1186,7 @@ mod tests {
                     text: vec![TabPiece::plain("sh")],
                     current: false,
                     zoomed: false,
+                    piped: false,
                     notice: None,
                     progress: None,
                     command: None,
@@ -1187,6 +1196,7 @@ mod tests {
                     text: vec![TabPiece::plain("vim")],
                     current: true,
                     zoomed: true,
+                    piped: false,
                     notice: None,
                     progress: None,
                     command: None,
@@ -1992,6 +2002,7 @@ mod tests {
             text: vec![TabPiece::plain("a-long-window-name")],
             current: false,
             zoomed: false,
+            piped: false,
             notice: None,
             progress: None,
             command: None,
@@ -2206,6 +2217,7 @@ mod tests {
             text: vec![],
             current: false,
             zoomed: false,
+            piped: false,
             notice,
             progress,
             command: None,
@@ -2260,6 +2272,7 @@ mod tests {
                 text: vec![],
                 current: false,
                 zoomed: false,
+                piped: false,
                 notice,
                 progress,
                 command,
@@ -2422,6 +2435,7 @@ mod tests {
                 text: vec![TabPiece::plain("window")],
                 current: false,
                 zoomed: false,
+                piped: false,
                 notice: None,
                 progress: None,
                 command: None,
@@ -2535,6 +2549,7 @@ mod tests {
             ],
             current,
             zoomed: true,
+            piped: false,
             notice: Some(Class::Input),
             progress: Some(arcade_term::Progress {
                 state: 1,
@@ -2714,6 +2729,7 @@ mod tests {
             text: vec![TabPiece::plain(name)],
             current,
             zoomed: false,
+            piped: false,
             notice,
             progress: None,
             command: None,
@@ -3013,6 +3029,7 @@ mod tests {
                 text: vec![TabPiece::plain(format!("window-name-{n}"))],
                 current: n == tabs / 2,
                 zoomed: false,
+                piped: false,
                 notice: None,
                 progress: None,
                 command: None,
@@ -3273,6 +3290,7 @@ mod tests {
                     text: vec![TabPiece::plain("logs")],
                     current: false,
                     zoomed: false,
+                    piped: false,
                     notice: Some(Class::Input),
                     progress: None,
                     command: None,
@@ -3292,6 +3310,7 @@ mod tests {
                     text: vec![TabPiece::plain(name)],
                     current: number == 1,
                     zoomed: false,
+                    piped: false,
                     notice: None,
                     progress: None,
                     command: None,
@@ -3432,6 +3451,7 @@ mod tests {
                 text: vec![TabPiece::plain(name)],
                 current: number == 3,
                 zoomed: false,
+                piped: false,
                 notice,
                 progress,
                 command: None,

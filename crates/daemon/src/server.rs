@@ -202,6 +202,8 @@ struct Pane {
     sends: std::collections::VecDeque<panetools::PendingSend>,
     /// The lines of the pane's output, while a wait on them is there (see `waits`).
     tap: Option<crate::linewatch::TapHandle>,
+    /// The command that gets a copy of what the pane prints (`arcade pipe-pane`).
+    pipe: Option<crate::pipeout::PipeHandle>,
     /// How many times output was read from the pane, and when the last time was.
     output_seq: u64,
     last_output: Instant,
@@ -354,6 +356,8 @@ enum ChangeKind {
     Focus { session: String, gained: bool },
     /// A shell was started in a directory taken from a pane: what was read, or why not.
     Directory { session: String, text: String },
+    /// Something a person may want to know later that has no place of its own: said in a line.
+    Note { session: String, text: String },
 }
 
 impl ChangeKind {
@@ -369,7 +373,9 @@ impl ChangeKind {
                 "{session}  host focus {}",
                 if *gained { "gained" } else { "lost" }
             ),
-            ChangeKind::Directory { session, text } => format!("{session}  {text}"),
+            ChangeKind::Directory { session, text } | ChangeKind::Note { session, text } => {
+                format!("{session}  {text}")
+            }
         }
     }
 }
@@ -904,7 +910,10 @@ impl Server {
             for event in events.iter() {
                 match event.token() {
                     LISTENER => self.accept_clients()?,
-                    WAKER => self.collect_exits(),
+                    WAKER => {
+                        self.collect_exits();
+                        self.reap_pipes();
+                    }
                     Token(t) => match self.targets.get(&t) {
                         Some(Target::Client(id)) => {
                             if event.is_readable() || event.is_read_closed() || event.is_error() {
@@ -1765,6 +1774,7 @@ impl Server {
             capture: None,
             sends: std::collections::VecDeque::new(),
             tap: None,
+            pipe: None,
             output_seq: 0,
             last_output: Instant::now(),
             exit_code: None,
@@ -1999,6 +2009,9 @@ impl Server {
                     if let Some(tap) = pane.tap.as_mut() {
                         tap.feed(&buf[..n]);
                     }
+                    if let Some(pipe) = pane.pipe.as_mut() {
+                        pipe.feed(&buf[..n]);
+                    }
                     pane.rate.add(n, pane.last_output);
                     // New output: whatever compression was under way starts over later.
                     pane.compressing = false;
@@ -2021,6 +2034,7 @@ impl Server {
         if let Some(tap) = pane.tap.as_mut() {
             tap.push();
         }
+        let pipe_told = pane.pipe.as_mut().and_then(|p| p.push());
         // Answers the terminal wants to give to the program go back to it at once.
         let mut clipboard_writes = Vec::new();
         let mut signals = Vec::new();
@@ -2129,7 +2143,57 @@ impl Server {
         for mark in marks {
             self.command_mark(pane_id, mark);
         }
+        if let Some(bytes) = pipe_told {
+            self.note_pane(
+                pane_id,
+                format!(
+                    "pipe-pane of pane {pane_id}: {bytes} bytes dropped, the command did not read fast enough"
+                ),
+            );
+        }
         ended
+    }
+
+    /// Say a thing about a pane in `arcade window log`, under the session that holds it.
+    pub(super) fn note_pane(&mut self, pane_id: u64, text: String) {
+        let at = self.started.elapsed().as_secs_f64();
+        let Some((session_id, _)) = self.locate_pane(pane_id) else {
+            return;
+        };
+        if let Some(session) = self.sessions.get_mut(&session_id) {
+            let kind = ChangeKind::Note {
+                session: session.name.clone(),
+                text,
+            };
+            keep_change(&mut session.window_changes, at, kind);
+        }
+    }
+
+    /// A command that got a copy of a pane's output has ended: the pane stops writing to it, and
+    /// the tab loses its mark.
+    fn reap_pipes(&mut self) {
+        let done: Vec<u64> = self
+            .panes
+            .iter()
+            .filter(|(_, p)| p.pipe.as_ref().is_some_and(|p| p.finished()))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in done {
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.pipe = None;
+            }
+            self.pipe_changed(id, "the command ended");
+        }
+    }
+
+    /// The pipe of a pane started or stopped: the tab shows it, and the log says it.
+    pub(super) fn pipe_changed(&mut self, pane_id: u64, what: &str) {
+        self.note_pane(pane_id, format!("pipe-pane of pane {pane_id}: {what}"));
+        if let Some((session_id, _)) = self.locate_pane(pane_id)
+            && let Some(session) = self.sessions.get_mut(&session_id)
+        {
+            session.chrome_dirty = true;
+        }
     }
 
     /// Start or stop the process that keeps the machine awake, to match the settings. A failure

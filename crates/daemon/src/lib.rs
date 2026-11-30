@@ -42,6 +42,7 @@ mod log;
 mod notify;
 mod paths;
 mod picker;
+mod pipeout;
 mod power;
 pub mod pty;
 mod render;

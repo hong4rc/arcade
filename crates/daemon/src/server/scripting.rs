@@ -212,6 +212,43 @@ impl Server {
         })
     }
 
+    /// `arcade pipe-pane`: a copy of everything the pane prints goes to a command; no command
+    /// stops it. A command given while one runs replaces it, and with `only` it closes it instead
+    /// (so one key can turn it on and off), as in tmux.
+    fn pipe_pane(&mut self, pane_id: u64, command: &str, only: bool) -> Result<String, String> {
+        let was = self
+            .panes
+            .get_mut(&pane_id)
+            .ok_or("no such pane")?
+            .pipe
+            .take()
+            .is_some();
+        if was {
+            self.pipe_changed(pane_id, "stopped");
+        }
+        if command.trim().is_empty() || (only && was) {
+            return Ok(String::new());
+        }
+        let pane = self.panes.get(&pane_id).ok_or("no such pane")?;
+        let cwd = pty::read_cwd(pane.pid).unwrap_or_default();
+        let env = vec![
+            ("ARCADE".to_string(), self.socket_path.display().to_string()),
+            ("ARCADE_PANE".to_string(), pane_id.to_string()),
+        ];
+        let handle = crate::pipeout::PipeHandle::spawn(
+            command,
+            std::path::Path::new(&cwd),
+            &env,
+            self.waker.clone(),
+        )
+        .map_err(|e| format!("the command did not start: {e}"))?;
+        if let Some(pane) = self.panes.get_mut(&pane_id) {
+            pane.pipe = Some(handle);
+        }
+        self.pipe_changed(pane_id, "started");
+        Ok(String::new())
+    }
+
     fn script_run(&mut self, name: &str, args: &[String]) -> Result<String, String> {
         let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
         let f = fields(&args[..split]);
@@ -405,6 +442,14 @@ impl Server {
                     }
                 }
                 Ok(out)
+            }
+            "script.pipe-pane" => {
+                let ctx = self.pane_target(&f)?;
+                let command = words.join(" ");
+                if command.len() > MAX_WORD {
+                    return Err("the command is too long".to_string());
+                }
+                self.pipe_pane(ctx.pane, &command, f.contains_key("only"))
             }
             "script.display" => {
                 let ctx = self.pane_target(&f)?;

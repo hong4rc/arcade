@@ -99,6 +99,9 @@ commands:
   display-message -p [-t <pane>] <format>
                                   print a format: {session} {number} {name} {title}
                                   {program} {directory} {pane} {size}
+  pipe-pane [-t <pane>] [-o] [<shell command>]
+                                  send a copy of everything the pane prints to a command
+                                  (-o: turn it off if it is on); no command stops it
   show-environment [-t <session>] [-s]
                                   the variables that follow a client that attaches
                                   ([environment] update); -s prints shell commands:
@@ -261,6 +264,7 @@ fn run(mut args: Vec<String>) -> u8 {
         "list-sessions" => script_tools::list_sessions(&options.socket, rest),
         "list-windows" => script_tools::list_windows(&options.socket, rest),
         "display-message" => script_tools::display_message(&options.socket, rest),
+        "pipe-pane" => script_tools::pipe_pane(&options.socket, rest),
         "show-environment" => script_tools::show_environment(&options.socket, rest),
         "kill-server" => simple_command(&options, "server.kill", &[], None, true),
         "kill-session" => {

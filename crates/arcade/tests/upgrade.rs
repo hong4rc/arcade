@@ -1254,3 +1254,37 @@ fn an_upgrade_of_twenty_one_panes_with_history_passes_on_a_busy_machine() {
     );
     assert!(history.contains("019999 xxxx"));
 }
+
+/// A copy of a pane's output into a command is not carried over an upgrade: the command sees the
+/// end of its input and ends, and the pane goes on.
+#[test]
+fn a_pipe_pane_command_sees_the_end_of_its_input_at_an_upgrade() {
+    let env = Env::new();
+    let new = env.copy_of_program("arcade-new");
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh"])
+            .status
+            .success()
+    );
+    let listing = env.plain(&["list-panes"]);
+    let pane = text(&listing).split('\t').next().unwrap().to_string();
+    let done = env.dir.join("done");
+    let out = env.plain(&[
+        "pipe-pane",
+        "-t",
+        &pane,
+        &format!("cat > /dev/null; touch {}", done.display()),
+    ]);
+    assert!(out.status.success(), "{}", text(&out));
+    let upgraded = env.upgrade_to(&new);
+    assert!(upgraded.status.success(), "{}", text(&upgraded));
+    let started = Instant::now();
+    while !done.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the command never saw the end of its input"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(env.sessions().contains("main"));
+}

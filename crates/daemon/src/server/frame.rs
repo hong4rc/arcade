@@ -102,6 +102,11 @@ fn status_info(
                 text: tab_text(config, panes, w),
                 current: w.id == s.current,
                 zoomed: w.zoomed,
+                piped: w
+                    .layout
+                    .rects()
+                    .into_iter()
+                    .any(|(p, _)| panes.get(&p).is_some_and(|p| p.pipe.is_some())),
                 notice: config
                     .notification
                     .tab_mark
