@@ -87,31 +87,40 @@ impl Server {
         }
     }
 
-    /// The session a `-t` names (its name, with or without a colon after it), else the session of
-    /// the pane the command runs in. Not a guess: neither is an error.
+    /// The session a `-t` names, as tmux reads it: `%<pane>` (the session that holds the pane), a
+    /// session's name, or `<session>:<window>` (the part before the first colon; nothing before
+    /// it is the session of the pane the command runs in). With no `-t`, the session of the pane
+    /// the command runs in. Not a guess: neither is an error.
     fn session_target(&self, f: &std::collections::HashMap<&str, &str>) -> Result<u64, String> {
-        match f.get("target") {
-            Some(text) => {
-                let name = text.strip_suffix(':').unwrap_or(text);
-                let found: Vec<u64> = self
-                    .sessions
-                    .values()
-                    .filter(|s| s.name == name)
-                    .map(|s| s.id)
-                    .collect();
-                match found[..] {
-                    [one] => Ok(one),
-                    [] => Err(format!("no such session: {name}")),
-                    _ => Err(format!("several sessions are called {name:?}")),
-                }
-            }
-            None => match self.own_pane(f)? {
-                Some(pane) => Ok(self.ctx_of_pane(pane)?.session),
-                None => Err(
-                    "no session to act on: give -t <session>, or run this inside an Arcade pane"
-                        .to_string(),
-                ),
-            },
+        let own = |this: &Self| match this.own_pane(f)? {
+            Some(pane) => Ok(this.ctx_of_pane(pane)?.session),
+            None => Err(
+                "no session to act on: give -t <session>, or run this inside an Arcade pane"
+                    .to_string(),
+            ),
+        };
+        let Some(text) = f.get("target") else {
+            return own(self);
+        };
+        let text = text.trim();
+        if text.len() > 1 && text.starts_with('%') && text[1..].bytes().all(|b| b.is_ascii_digit())
+        {
+            return Ok(self.ctx_of_pane(self.resolve_target(text)?)?.session);
+        }
+        let name = text.split(':').next().unwrap_or(text);
+        if name.is_empty() && text.contains(':') {
+            return own(self);
+        }
+        let found: Vec<u64> = self
+            .sessions
+            .values()
+            .filter(|s| s.name == name)
+            .map(|s| s.id)
+            .collect();
+        match found[..] {
+            [one] => Ok(one),
+            [] => Err(format!("no such session: {name}")),
+            _ => Err(format!("several sessions are called {name:?}")),
         }
     }
 

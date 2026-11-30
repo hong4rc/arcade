@@ -681,3 +681,44 @@ fn a_window_command_accepts_the_number_of_a_pane_for_the_window_that_holds_it() 
     );
     assert!(why.contains("session"), "{why}");
 }
+
+/// A command that acts on a session takes the same targets as tmux: a pane (`%<number>`, the
+/// session that holds it) and `<session>:<window>` (the session before the colon).
+#[test]
+fn a_command_on_a_session_takes_a_pane_or_a_session_and_window_as_target() {
+    let daemon = TestDaemon::start();
+    let (_a, _first) = session_running(&daemon, "alpha", "sleep 60");
+    let (_b, second) = session_running(&daemon, "beta", "sleep 60");
+    let pane = format!("%{second}");
+    let by_pane = ok(&daemon, None, &["list-windows", "-t", &pane]);
+    assert_eq!(by_pane, ok(&daemon, None, &["list-windows", "-t", "beta"]));
+    let by_window = ok(&daemon, None, &["list-windows", "-t", "beta:0"]);
+    assert_eq!(by_window, by_pane);
+    let named_window = ok(&daemon, None, &["list-windows", "-t", "beta:sleep"]);
+    assert_eq!(named_window, by_pane);
+    let env = ok(&daemon, None, &["show-environment", "-t", &pane]);
+    assert_eq!(env, ok(&daemon, None, &["show-environment", "-t", "beta"]));
+    let made = number(&ok(
+        &daemon,
+        None,
+        &[
+            "new-window",
+            "-t",
+            "beta:0",
+            "-d",
+            "-P",
+            "sh",
+            "-c",
+            "sleep 60",
+        ],
+    ));
+    assert_eq!(windows(&daemon, "beta").len(), 2);
+    assert_eq!(windows(&daemon, "alpha").len(), 1);
+    let _ = made;
+    ok(&daemon, None, &["rename-session", "-t", &pane, "gamma"]);
+    assert_eq!(windows(&daemon, "gamma").len(), 2);
+    let why = fails(&daemon, None, &["list-windows", "-t", "%99999"]);
+    assert!(why.contains("no such pane"), "{why}");
+    let why = fails(&daemon, None, &["list-windows", "-t", "nothing:0"]);
+    assert!(why.contains("no such session"), "{why}");
+}
