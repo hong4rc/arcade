@@ -380,3 +380,29 @@ fn capture_pane_gives_the_text_tmux_gives_for_the_same_screen() {
     let trim = |text: &str| text.trim_end_matches('\n').to_string();
     assert_eq!(trim(&ours), trim(&theirs));
 }
+
+/// `capture-pane -a` while the program is in the middle of an escape sequence must not cut it:
+/// either it waits for the sequence or it says so, and the screen the program draws is right.
+#[test]
+fn capture_a_never_cuts_a_sequence_the_program_has_half_written() {
+    let daemon = TestDaemon::start();
+    let (_c, pane) = session_running(
+        &daemon,
+        "alt",
+        "printf 'primary-text\\n'; printf '\\033[?1049h'; printf 'X\\033[3'; sleep 2; printf '1mRED\\033[0m'; sleep 60",
+    );
+    let p = pane.to_string();
+    std::thread::sleep(Duration::from_millis(800));
+    let o = run(&daemon, None, &["capture-pane", "-p", "-a", "-t", &p]);
+    assert!(
+        code(&o) != 0 && err(&o).contains("middle of"),
+        "the capture should say the program is in the middle of a sequence: {:?} {:?}",
+        out(&o),
+        err(&o)
+    );
+    let text = capture_until(&daemon, &p, &[], |t| t.contains("RED"));
+    assert!(
+        text.contains("XRED") && !text.contains("1mRED"),
+        "the program's sequence was cut: {text:?}"
+    );
+}

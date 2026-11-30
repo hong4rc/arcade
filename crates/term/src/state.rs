@@ -54,6 +54,15 @@ fn without_screen_switches(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Why the screen behind the alternate screen could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BehindError {
+    /// The program is not on the alternate screen: there is no other screen.
+    NotAlternate,
+    /// The program has written part of an escape sequence and not the rest.
+    MidSequence,
+}
+
 impl Term {
     fn dump_screen(&self) -> Result<Vec<u8>, TermError> {
         let mut formatter = Formatter::new(&self.term).map_err(|e| err("formatter", e))?;
@@ -93,15 +102,23 @@ impl Term {
 
     /// Run `read` while the primary screen is in place of the alternate screen that a full-screen
     /// program shows, then put the alternate screen back (mode 47 clears nothing and saves no
-    /// cursor). `None`, and `read` not run, when the program is not on the alternate screen.
-    pub fn behind_alternate_screen<T>(&mut self, read: impl FnOnce(&Term) -> T) -> Option<T> {
+    /// cursor). `read` is not run when the program is not on the alternate screen, or when the
+    /// parser is in the middle of a sequence: the two switches would be written inside it and cut
+    /// it, and the program's next bytes would land on the screen as text.
+    pub fn behind_alternate_screen<T>(
+        &mut self,
+        read: impl FnOnce(&Term) -> T,
+    ) -> Result<T, BehindError> {
         if !self.on_alternate_screen() {
-            return None;
+            return Err(BehindError::NotAlternate);
+        }
+        if !self.term.is_vt_ground().unwrap_or(true) {
+            return Err(BehindError::MidSequence);
         }
         self.term.vt_write(b"\x1b[?47l");
         let out = read(self);
         self.term.vt_write(b"\x1b[?47h");
-        Some(out)
+        Ok(out)
     }
 
     /// Write out everything a new terminal needs to show what this one shows. Takes `&mut self`

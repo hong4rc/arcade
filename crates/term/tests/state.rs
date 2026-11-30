@@ -157,3 +157,23 @@ fn the_shape_of_the_cursor_is_set_again() {
     assert_eq!(frame.cursor.shape, CursorShape::Bar);
     assert!(frame.cursor.blinking);
 }
+
+#[test]
+fn the_screen_behind_the_alternate_screen_is_not_read_in_the_middle_of_a_sequence() {
+    let mut t = new(20, 5);
+    t.feed(b"primary\r\n\x1b[?1049hX\x1b[3");
+    let read = t.behind_alternate_screen(|t| t.row_text(0));
+    assert_eq!(read, Err(arcade_term::BehindError::MidSequence));
+    t.feed(b"1mRED\x1b[0m");
+    assert_eq!(t.row_text(1), "XRED");
+    assert_eq!(
+        t.behind_alternate_screen(|t| t.row_text(0)),
+        Ok("primary".to_string())
+    );
+    assert_eq!(t.row_text(1), "XRED");
+    t.feed(b"\x1b[?1049l");
+    assert_eq!(
+        t.behind_alternate_screen(|t| t.row_text(0)),
+        Err(arcade_term::BehindError::NotAlternate)
+    );
+}

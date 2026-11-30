@@ -247,10 +247,16 @@ impl Server {
             let text = pane
                 .term
                 .behind_alternate_screen(|term| screentext::capture(term, &options));
-            pane.dirty = true;
-            return text.ok_or_else(|| {
-                "the pane is not on the alternate screen: -a has no other screen to read"
-                    .to_string()
+            pane.dirty = text.is_ok();
+            return text.map_err(|why| match why {
+                arcade_term::BehindError::NotAlternate => {
+                    "the pane is not on the alternate screen: -a has no other screen to read"
+                        .to_string()
+                }
+                arcade_term::BehindError::MidSequence => {
+                    "the program is in the middle of an escape sequence: try again in a moment"
+                        .to_string()
+                }
             });
         }
         Ok(screentext::capture(&pane.term, &options))
