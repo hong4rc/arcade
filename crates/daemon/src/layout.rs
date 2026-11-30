@@ -778,6 +778,54 @@ impl Layout {
         }
     }
 
+    /// Make `pane` `want` cells wide (side by side) or high (one above the other) by moving the
+    /// divider of the nearest split along that axis, the way a resize does: the same limits.
+    /// A ratio is not whole cells, so the divider may land one cell off; the closest result
+    /// is kept.
+    pub fn set_extent(&mut self, pane: PaneId, axis: Axis, want: u16) -> Result<(), LayoutError> {
+        let extent = |layout: &Layout| {
+            layout.rect_of(pane).map(|r| match axis {
+                Axis::LeftRight => r.w,
+                Axis::TopBottom => r.h,
+            })
+        };
+        let now = extent(self).ok_or(LayoutError::NoSuchPane)?;
+        if now == want {
+            return Ok(());
+        }
+        let (more, less) = match axis {
+            Axis::LeftRight => (Direction::Right, Direction::Left),
+            Axis::TopBottom => (Direction::Down, Direction::Up),
+        };
+        let amount = now.abs_diff(want);
+        let mut best: Option<(u16, Layout)> = None;
+        let mut failure = LayoutError::NothingThere;
+        for direction in [more, less] {
+            let mut tried = self.clone();
+            match tried.resize(pane, direction, amount) {
+                Ok(()) => {
+                    let got = extent(&tried).unwrap_or(now);
+                    let off = got.abs_diff(want);
+                    if best.as_ref().is_none_or(|(o, _)| off < *o) {
+                        best = Some((off, tried));
+                    }
+                }
+                Err(e) => {
+                    if e == LayoutError::TooSmall {
+                        failure = e;
+                    }
+                }
+            }
+        }
+        match best {
+            Some((off, layout)) if off < now.abs_diff(want) => {
+                *self = layout;
+                Ok(())
+            }
+            _ => Err(failure),
+        }
+    }
+
     /// The divider that runs through the cell (x, y) of the window, if there is one.
     pub fn divider_at(&self, x: u16, y: u16) -> Option<DividerHandle> {
         self.root.divider_at(self.area(), x, y, &mut Vec::new())

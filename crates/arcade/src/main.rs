@@ -7,6 +7,7 @@ mod keytool;
 mod notify;
 mod pane_tools;
 mod restart;
+mod script_tools;
 mod wait;
 
 use std::path::PathBuf;
@@ -79,6 +80,25 @@ commands:
                                   wait is registered; -t is a number, %number or
                                   <session>:<window>[.<position>], and without it the
                                   pane the command runs in
+  new-window [-t <session>] [-n <name>] [-c <dir>] [-d] [-P [-F <format>]] [<command>...]
+                                  a new window (shown, unless -d); -P prints the number of
+                                  its pane, or what the format says
+  split-window [-t <pane>] [-h | -v] [-l <size>] [-c <dir>] [-d] [-P [-F <format>]] [<command>...]
+                                  split a pane (-h side by side, -v one above the other);
+                                  -l is cells or a percentage such as 30%
+  select-pane [-t <pane>]         give a pane the focus of its window
+  select-window [-t <window>]     show a window (<session>:<number or name>)
+  rename-window [-t <window>] <name>
+  rename-session [-t <session>] <name>
+  kill-pane [-t <pane>]           close a pane; kill-window [-t <window>] closes a window
+  resize-pane [-t <pane>] [-x <cols>] [-y <rows>] [-L|-R|-U|-D [<cells>]] [-Z]
+                                  set the size, move a divider, or zoom (-Z)
+  list-sessions [--json]          one line per session: name, windows, panes, attached
+  list-windows [-t <session>] [--json]
+                                  one line per window: session, number, name, panes, shown
+  display-message -p [-t <pane>] <format>
+                                  print a format: {session} {number} {name} {title}
+                                  {program} {directory} {pane} {size}
   version, --version              print the version
 ";
 
@@ -225,6 +245,18 @@ fn run(mut args: Vec<String>) -> u8 {
         "send-keys" => pane_tools::send_keys(&options.socket, rest),
         "wait-for" => pane_tools::wait_for(&options.socket, rest),
         "wait" => pane_tools::wait(&options.socket, rest),
+        "new-window" => script_tools::new_window(&options.socket, rest),
+        "split-window" => script_tools::split_window(&options.socket, rest),
+        "select-pane" => script_tools::select_pane(&options.socket, rest),
+        "select-window" => script_tools::select_window(&options.socket, rest),
+        "rename-window" => script_tools::rename_window(&options.socket, rest),
+        "rename-session" => script_tools::rename_session(&options.socket, rest),
+        "kill-pane" => script_tools::kill_pane(&options.socket, rest),
+        "kill-window" => script_tools::kill_window(&options.socket, rest),
+        "resize-pane" => script_tools::resize_pane(&options.socket, rest),
+        "list-sessions" => script_tools::list_sessions(&options.socket, rest),
+        "list-windows" => script_tools::list_windows(&options.socket, rest),
+        "display-message" => script_tools::display_message(&options.socket, rest),
         "kill-server" => simple_command(&options, "server.kill", &[], None, true),
         "kill-session" => {
             let mut args_out = Vec::new();

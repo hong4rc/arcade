@@ -34,6 +34,37 @@ fn pane_info_line(
     )
 }
 
+/// How big a new pane is asked to be: cells, or a share of the room it is cut from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Size {
+    Cells(u16),
+    Percent(u16),
+}
+
+/// What a script asks of a new window or pane, besides where it goes. The keys ask for none of it.
+#[derive(Default)]
+pub(super) struct Spawn {
+    pub directory: Option<String>,
+    pub name: Option<String>,
+    pub command: Vec<String>,
+    /// Leave the focus (and the window shown) as it is.
+    pub detached: bool,
+    pub size: Option<Size>,
+}
+
+impl Spawn {
+    /// The words that start the program: none for the shell; one word with spaces in it is a
+    /// shell command line, as in tmux.
+    pub(super) fn argv(&self) -> Vec<String> {
+        match self.command.as_slice() {
+            [one] if one.contains(char::is_whitespace) => {
+                vec!["/bin/sh".to_string(), "-c".to_string(), one.clone()]
+            }
+            all => all.to_vec(),
+        }
+    }
+}
+
 /// How far one resize step moves a divider.
 const RESIZE_COLS: u16 = 5;
 const RESIZE_ROWS: u16 = 2;
@@ -243,6 +274,7 @@ impl Server {
                     .pane_capture(args)
                     .map_or_else(|e| (false, e), |t| (true, t));
             }
+            _ if name.starts_with("script.") => return self.script_command(name, args),
             "keys.stray" => {
                 let lines: Vec<&str> = self.stray_keys.1.iter().map(String::as_str).collect();
                 return (true, format!("{}\n{}", self.stray_keys.0, lines.join("\n")));
@@ -1402,11 +1434,21 @@ impl Server {
     // ---- Layout ----
 
     fn resize_pane(&mut self, ctx: Ctx, direction: Direction) -> Result<String, String> {
-        self.unzoom(ctx);
         let amount = match direction {
             Direction::Left | Direction::Right => RESIZE_COLS,
             Direction::Up | Direction::Down => RESIZE_ROWS,
         };
+        self.resize_pane_by(ctx, direction, amount)
+    }
+
+    /// Move the divider next to the pane by `amount` cells (what a resize key does by one step).
+    pub(super) fn resize_pane_by(
+        &mut self,
+        ctx: Ctx,
+        direction: Direction,
+        amount: u16,
+    ) -> Result<String, String> {
+        self.unzoom(ctx);
         let window = self
             .sessions
             .get_mut(&ctx.session)
@@ -1424,6 +1466,17 @@ impl Server {
     }
 
     fn split_pane(&mut self, ctx: Ctx, axis: Axis) -> Result<String, String> {
+        self.split_pane_with(ctx, axis, Spawn::default())
+            .map(|_| String::new())
+    }
+
+    /// Split a pane; the number of the new pane comes back.
+    pub(super) fn split_pane_with(
+        &mut self,
+        ctx: Ctx,
+        axis: Axis,
+        spawn: Spawn,
+    ) -> Result<u64, String> {
         self.unzoom(ctx);
         let session = self
             .sessions
@@ -1432,6 +1485,20 @@ impl Server {
         let window = session
             .window(ctx.window)
             .ok_or_else(|| "no such window".to_string())?;
+        let from = window
+            .layout
+            .rect_of(ctx.pane)
+            .ok_or_else(|| "no such pane".to_string())?;
+        let want = spawn.size.map(|size| {
+            let whole = match axis {
+                Axis::LeftRight => from.w,
+                Axis::TopBottom => from.h,
+            };
+            match size {
+                Size::Cells(n) => n,
+                Size::Percent(p) => (u32::from(whole) * u32::from(p) / 100) as u16,
+            }
+        });
         // Try the split on a copy first, so that no process is started for a split that has no
         // room.
         let mut probe = window.layout.clone();
@@ -1440,26 +1507,44 @@ impl Server {
             Err(LayoutError::TooSmall) => return Err("no room to split".into()),
             Err(_) => return Err("no such pane".into()),
         }
+        if let Some(want) = want
+            && probe.set_extent(u64::MAX, axis, want).is_err()
+        {
+            return Err("the size does not fit: no room for a pane that big or that small".into());
+        }
         let rect = probe
             .rect_of(u64::MAX)
             .ok_or_else(|| "no room to split".to_string())?;
-        let read = self.pane_directory(ctx.pane);
-        let cwd = read.clone().unwrap_or_else(|_| session.cwd.clone());
+        let read = match &spawn.directory {
+            Some(_) => Ok(String::new()),
+            None => self.pane_directory(ctx.pane),
+        };
+        let cwd = match &spawn.directory {
+            Some(d) => d.clone(),
+            None => read.clone().unwrap_or_else(|_| session.cwd.clone()),
+        };
         let env = session.env.clone();
-        let pane = self.spawn_pane(Vec::new(), cwd.clone(), &env, rect.w, rect.h)?;
+        let pane = self.spawn_pane(spawn.argv(), cwd.clone(), &env, rect.w, rect.h)?;
         let new_id = pane.id;
         self.panes.insert(new_id, pane);
-        self.note_directory(ctx.session, ctx.pane, &read, &cwd);
+        if spawn.directory.is_none() {
+            self.note_directory(ctx.session, ctx.pane, &read, &cwd);
+        }
         if let Some(window) = self
             .sessions
             .get_mut(&ctx.session)
             .and_then(|s| s.window_mut(ctx.window))
         {
             let _ = window.layout.split(ctx.pane, axis, new_id);
+            if let Some(want) = want {
+                let _ = window.layout.set_extent(new_id, axis, want);
+            }
         }
-        self.set_focus(ctx, new_id);
+        if !spawn.detached {
+            self.set_focus(ctx, new_id);
+        }
         self.window_changed(ctx);
-        Ok(String::new())
+        Ok(new_id)
     }
 
     /// The pane leaves its window for a window of its own, which comes right after this one and
@@ -1647,7 +1732,18 @@ impl Server {
     /// shell of the pane that asked is now; the window is named after the directory its own
     /// shell starts in.
     fn new_window(&mut self, ctx: Ctx, directory: Option<String>) -> Result<String, String> {
-        let given = directory.filter(|d| std::path::Path::new(d).is_dir());
+        let spawn = Spawn {
+            // A key that names a directory that is not there starts where the pane is.
+            directory: directory.filter(|d| std::path::Path::new(d).is_dir()),
+            ..Spawn::default()
+        };
+        self.new_window_with(ctx, spawn).map(|_| String::new())
+    }
+
+    /// A new window of the session of `ctx`; the number of its pane comes back.
+    pub(super) fn new_window_with(&mut self, ctx: Ctx, spawn: Spawn) -> Result<u64, String> {
+        let argv = spawn.argv();
+        let given = spawn.directory.clone();
         let read = if given.is_none() {
             Some(self.pane_directory(ctx.pane))
         } else {
@@ -1662,7 +1758,7 @@ impl Server {
             .or_else(|| read.clone().and_then(Result::ok))
             .unwrap_or_else(|| session.cwd.clone());
         let env = session.env.clone();
-        let pane = self.spawn_pane(Vec::new(), cwd.clone(), &env, cols, rows)?;
+        let pane = self.spawn_pane(argv.clone(), cwd.clone(), &env, cols, rows)?;
         let pane_id = pane.id;
         self.panes.insert(pane_id, pane);
         if let Some(read) = &read {
@@ -1671,13 +1767,16 @@ impl Server {
         let window_id = self.next_window;
         self.next_window += 1;
         let (base_index, renumber) = (self.config.base_index, self.config.renumber);
-        let name = name_at_creation(
-            self.config.window_name_from,
-            &cwd,
-            first_program_name(&[], &env),
-        );
+        let name_manual = spawn.name.is_some();
+        let name = spawn.name.clone().unwrap_or_else(|| {
+            name_at_creation(
+                self.config.window_name_from,
+                &cwd,
+                first_program_name(&argv, &env),
+            )
+        });
         let Some(session) = self.sessions.get_mut(&ctx.session) else {
-            return Ok(String::new());
+            return Ok(pane_id);
         };
         add_window(
             session,
@@ -1685,7 +1784,7 @@ impl Server {
                 id: window_id,
                 number: 0,
                 name,
-                name_manual: false,
+                name_manual,
                 program: String::new(),
                 directory: String::new(),
                 layout: Layout::new(pane_id, cols, rows),
@@ -1697,8 +1796,12 @@ impl Server {
             base_index,
             renumber,
         );
-        self.select_window(ctx.session, window_id);
-        Ok(String::new())
+        if !spawn.detached {
+            self.select_window(ctx.session, window_id);
+        } else if let Some(session) = self.sessions.get_mut(&ctx.session) {
+            session.chrome_dirty = true;
+        }
+        Ok(pane_id)
     }
 
     /// Show another window; the one shown now becomes the one to go back to.

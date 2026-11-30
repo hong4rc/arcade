@@ -1,0 +1,419 @@
+//! The commands that make, choose, rename, close and resize things from outside (`arcade
+//! new-window`, `split-window`, `select-pane`, `select-window`, `rename-window`,
+//! `rename-session`, `kill-pane`, `kill-window`, `resize-pane`), and the ones that ask
+//! (`list-windows`, `display-message`). Each one does what the key of the same name does, through
+//! the same functions (`actions.rs`); what is added here is the naming of the target and the
+//! options a key has no room for. A request is `script.<verb>` with `key=value` words, then `--`
+//! and the words of a program or a name.
+
+use super::actions::{Ctx, Size, Spawn};
+use super::notices::fields;
+use super::*;
+use crate::commands::Command;
+use crate::format::{Field, Template};
+use crate::layout::{Axis, Direction, LayoutError};
+
+/// The fields a format given to a script may use.
+const FIELDS: &[Field] = &[
+    Field::Name,
+    Field::Title,
+    Field::Program,
+    Field::Directory,
+    Field::Session,
+    Field::Number,
+    Field::Pane,
+    Field::Size,
+];
+
+/// The longest a size, a name or a format may be.
+const MAX_WORD: usize = 4096;
+
+fn parse_size(text: &str) -> Result<Size, String> {
+    let bad = || format!("not a size: {text:?} (cells, or a percentage such as 30%)");
+    match text.strip_suffix('%') {
+        Some(p) => match p.parse::<u16>() {
+            Ok(p) if (1..=99).contains(&p) => Ok(Size::Percent(p)),
+            _ => Err(bad()),
+        },
+        None => match text.parse::<u16>() {
+            Ok(n) if n >= 1 => Ok(Size::Cells(n)),
+            _ => Err(bad()),
+        },
+    }
+}
+
+impl Server {
+    pub(super) fn script_command(&mut self, name: &str, args: &[String]) -> (bool, String) {
+        self.script_run(name, args)
+            .map_or_else(|e| (false, e), |t| (true, t))
+    }
+
+    fn ctx_of_pane(&self, pane: u64) -> Result<Ctx, String> {
+        self.locate_pane(pane)
+            .map(|(session, window)| Ctx {
+                session,
+                window,
+                pane,
+            })
+            .ok_or_else(|| format!("no such pane: {pane}"))
+    }
+
+    fn ctx_of_window(&self, session: u64, window: u64) -> Result<Ctx, String> {
+        let pane = self
+            .sessions
+            .get(&session)
+            .and_then(|s| s.window(window))
+            .map(|w| w.focus)
+            .ok_or_else(|| "no such window".to_string())?;
+        Ok(Ctx {
+            session,
+            window,
+            pane,
+        })
+    }
+
+    /// The pane the command runs in, when the request says so (`own=`).
+    fn own_pane(&self, f: &std::collections::HashMap<&str, &str>) -> Result<Option<u64>, String> {
+        match f.get("own") {
+            None => Ok(None),
+            Some(text) => {
+                let id = text
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|id| self.locate_pane(*id).is_some())
+                    .ok_or_else(|| format!("the pane this command runs in is gone: {text}"))?;
+                Ok(Some(id))
+            }
+        }
+    }
+
+    /// The session a `-t` names (its name, with or without a colon after it), else the session of
+    /// the pane the command runs in. Not a guess: neither is an error.
+    fn session_target(&self, f: &std::collections::HashMap<&str, &str>) -> Result<u64, String> {
+        match f.get("target") {
+            Some(text) => {
+                let name = text.strip_suffix(':').unwrap_or(text);
+                let found: Vec<u64> = self
+                    .sessions
+                    .values()
+                    .filter(|s| s.name == name)
+                    .map(|s| s.id)
+                    .collect();
+                match found[..] {
+                    [one] => Ok(one),
+                    [] => Err(format!("no such session: {name}")),
+                    _ => Err(format!("several sessions are called {name:?}")),
+                }
+            }
+            None => match self.own_pane(f)? {
+                Some(pane) => Ok(self.ctx_of_pane(pane)?.session),
+                None => Err(
+                    "no session to act on: give -t <session>, or run this inside an Arcade pane"
+                        .to_string(),
+                ),
+            },
+        }
+    }
+
+    /// The window a `-t` names: `<session>:<window>` (a number or a name; nothing after the colon
+    /// is the one shown), a bare number or name in the session of the pane the command runs in,
+    /// else the window of that pane.
+    fn window_target(
+        &self,
+        f: &std::collections::HashMap<&str, &str>,
+    ) -> Result<(u64, u64), String> {
+        let own = self.own_pane(f)?;
+        let Some(text) = f.get("target") else {
+            let pane = own.ok_or_else(|| {
+                "no window to act on: give -t <session>:<window>, or run this inside an Arcade pane"
+                    .to_string()
+            })?;
+            let ctx = self.ctx_of_pane(pane)?;
+            return Ok((ctx.session, ctx.window));
+        };
+        let text = text.trim();
+        let windows = if text.contains(':') {
+            self.find_windows(text)?
+        } else {
+            let pane = own.ok_or_else(|| {
+                format!("window {text:?} needs its session: write <session>:{text}")
+            })?;
+            let session = self.ctx_of_pane(pane)?.session;
+            let name = &self
+                .sessions
+                .get(&session)
+                .ok_or_else(|| "no such session".to_string())?
+                .name;
+            self.find_windows(&format!("{name}:{text}"))?
+        };
+        match windows[..] {
+            [one] => Ok(one),
+            _ => Err(format!(
+                "{text:?} names {} windows: give the session, and a number or a name that is only one",
+                windows.len()
+            )),
+        }
+    }
+
+    fn pane_target(&self, f: &std::collections::HashMap<&str, &str>) -> Result<Ctx, String> {
+        let target = f.get("target").ok_or("no target pane given")?;
+        self.ctx_of_pane(self.resolve_target(target)?)
+    }
+
+    /// What a format says about a pane: the session and window it is in, its title, the program
+    /// in the foreground, its directory (the whole path), its number and its size. A field with
+    /// nothing to say is empty, and the text around it stays.
+    pub(super) fn expand_format(&self, pane_id: u64, format: &str) -> Result<String, String> {
+        if format.len() > MAX_WORD {
+            return Err("the format is too long".to_string());
+        }
+        let template = Template::parse(format, FIELDS)?;
+        let ctx = self.ctx_of_pane(pane_id)?;
+        let session = self.sessions.get(&ctx.session).ok_or("no such session")?;
+        let window = session.window(ctx.window).ok_or("no such window")?;
+        let pane = self.panes.get(&pane_id).ok_or("no such pane")?;
+        Ok(template.render_literal(|field| match field {
+            Field::Session => session.name.clone(),
+            Field::Number => window.number.to_string(),
+            Field::Name => window.name.clone(),
+            Field::Title => pane.title.clone().unwrap_or_default(),
+            Field::Program => {
+                pty::foreground_program(pane.master.as_raw_fd(), pane.pid).unwrap_or_default()
+            }
+            Field::Directory => pty::read_cwd(pane.pid).unwrap_or_default(),
+            Field::Pane => pane_id.to_string(),
+            Field::Size => format!("{}x{}", pane.term.cols(), pane.term.rows()),
+        }))
+    }
+
+    fn spawn_from(
+        f: &std::collections::HashMap<&str, &str>,
+        words: &[String],
+    ) -> Result<Spawn, String> {
+        let directory = match f.get("dir") {
+            Some(d) if !std::path::Path::new(d).is_dir() => {
+                return Err(format!("no such directory: {d}"));
+            }
+            Some(d) => Some((*d).to_string()),
+            None => None,
+        };
+        if f.get("name").is_some_and(|n| n.len() > MAX_WORD) {
+            return Err("the name is too long".to_string());
+        }
+        Ok(Spawn {
+            directory,
+            name: f.get("name").map(|n| (*n).to_string()),
+            command: words.to_vec(),
+            detached: f.contains_key("detach"),
+            size: match f.get("size") {
+                Some(size) => Some(parse_size(size)?),
+                None => None,
+            },
+        })
+    }
+
+    fn script_run(&mut self, name: &str, args: &[String]) -> Result<String, String> {
+        let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
+        let f = fields(&args[..split]);
+        let words = args.get(split + 1..).unwrap_or(&[]);
+        let format = f.get("format").copied().unwrap_or("{pane}");
+        match name {
+            "script.new-window" => {
+                let session = self.session_target(&f)?;
+                let spawn = Self::spawn_from(&f, words)?;
+                let current = self
+                    .sessions
+                    .get(&session)
+                    .ok_or("no such session")?
+                    .current_window()
+                    .id;
+                let ctx = self.ctx_of_window(session, current)?;
+                let pane = self.new_window_with(ctx, spawn)?;
+                self.expand_format(pane, format)
+            }
+            "script.split-window" => {
+                let ctx = self.pane_target(&f)?;
+                let axis = match f.get("axis").copied() {
+                    Some("h") => Axis::LeftRight,
+                    _ => Axis::TopBottom,
+                };
+                let spawn = Self::spawn_from(&f, words)?;
+                let pane = self.split_pane_with(ctx, axis, spawn)?;
+                self.expand_format(pane, format)
+            }
+            "script.select-pane" => {
+                let ctx = self.pane_target(&f)?;
+                self.unzoom(ctx);
+                self.set_focus(ctx, ctx.pane);
+                Ok(String::new())
+            }
+            "script.select-window" => {
+                let (session, window) = self.window_target(&f)?;
+                self.select_window(session, window);
+                Ok(String::new())
+            }
+            "script.rename-window" => {
+                let (session, window) = self.window_target(&f)?;
+                let new = f.get("name").ok_or("no name given")?;
+                if new.len() > MAX_WORD {
+                    return Err("the name is too long".to_string());
+                }
+                let ctx = self.ctx_of_window(session, window)?;
+                self.execute_in(ctx, Command::WindowRename(Some((*new).to_string())))
+            }
+            "script.rename-session" => {
+                let session = self.session_target(&f)?;
+                let new = f
+                    .get("name")
+                    .filter(|n| !n.is_empty())
+                    .ok_or("no name given")?;
+                if new.len() > MAX_WORD {
+                    return Err("the name is too long".to_string());
+                }
+                let current = self
+                    .sessions
+                    .get(&session)
+                    .ok_or("no such session")?
+                    .current_window()
+                    .id;
+                let ctx = self.ctx_of_window(session, current)?;
+                self.execute_in(ctx, Command::SessionRename(Some((*new).to_string())))
+            }
+            "script.kill-pane" => {
+                let ctx = self.pane_target(&f)?;
+                self.execute_in(ctx, Command::PaneClose)
+            }
+            "script.kill-window" => {
+                let (session, window) = self.window_target(&f)?;
+                let panes: Vec<u64> = self
+                    .sessions
+                    .get(&session)
+                    .and_then(|s| s.window(window))
+                    .ok_or("no such window")?
+                    .layout
+                    .rects()
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect();
+                for pane in panes {
+                    if let Some(p) = self.panes.get_mut(&pane) {
+                        p.exit_note = Some("closed".to_string());
+                    }
+                    self.close_pane(pane);
+                }
+                Ok(String::new())
+            }
+            "script.resize-pane" => {
+                let ctx = self.pane_target(&f)?;
+                if f.contains_key("zoom") {
+                    return self.execute_in(ctx, Command::PaneZoom);
+                }
+                let number = |key: &str| -> Result<Option<u16>, String> {
+                    match f.get(key) {
+                        None => Ok(None),
+                        Some(t) => match t.parse::<u16>() {
+                            Ok(n) if n >= 1 => Ok(Some(n)),
+                            _ => Err(format!("-{key} needs a size of 1 or more")),
+                        },
+                    }
+                };
+                let (x, y) = (number("x")?, number("y")?);
+                let step = match f.get("direction").copied() {
+                    Some(d) => {
+                        let direction = match d {
+                            "L" => Direction::Left,
+                            "R" => Direction::Right,
+                            "U" => Direction::Up,
+                            "D" => Direction::Down,
+                            _ => return Err(format!("not a direction: {d}")),
+                        };
+                        Some((direction, number("amount")?.unwrap_or(1)))
+                    }
+                    None => None,
+                };
+                if x.is_none() && y.is_none() && step.is_none() {
+                    return Err("resize-pane needs -x, -y, -L, -R, -U, -D or -Z".to_string());
+                }
+                if let Some((direction, amount)) = step {
+                    self.resize_pane_by(ctx, direction, amount)?;
+                }
+                for (want, axis) in [(x, Axis::LeftRight), (y, Axis::TopBottom)] {
+                    let Some(want) = want else { continue };
+                    self.unzoom(ctx);
+                    let window = self
+                        .sessions
+                        .get_mut(&ctx.session)
+                        .and_then(|s| s.window_mut(ctx.window))
+                        .ok_or("no such window")?;
+                    window
+                        .layout
+                        .set_extent(ctx.pane, axis, want)
+                        .map_err(|e| match e {
+                            LayoutError::TooSmall => {
+                                "cannot resize: a pane would be too small".to_string()
+                            }
+                            LayoutError::NothingThere => {
+                                "no divider to move for that size".to_string()
+                            }
+                            LayoutError::NoSuchPane => "no such pane".to_string(),
+                        })?;
+                    self.window_changed(ctx);
+                }
+                Ok(String::new())
+            }
+            "script.list-windows" => {
+                let mut sessions: Vec<&Session> = self.sessions.values().collect();
+                sessions.sort_by_key(|s| s.id);
+                let only = if f.contains_key("target") {
+                    Some(self.session_target(&f)?)
+                } else {
+                    None
+                };
+                let mut out = String::new();
+                for s in sessions {
+                    if only.is_some_and(|id| id != s.id) {
+                        continue;
+                    }
+                    for w in &s.windows {
+                        out.push_str(&format!(
+                            "{}\t{}\t{}\t{}\t{}\n",
+                            plain_field(&s.name),
+                            w.number,
+                            plain_field(&w.name),
+                            w.layout.len(),
+                            u8::from(s.current == w.id),
+                        ));
+                    }
+                }
+                Ok(out)
+            }
+            "script.display" => {
+                let ctx = self.pane_target(&f)?;
+                let text = f.get("format").ok_or("no format given")?;
+                self.expand_format(ctx.pane, text)
+            }
+            other => Err(format!("unknown command: {other}")),
+        }
+    }
+}
+
+/// A text for one field of a tab separated line: no control character that would break the line.
+fn plain_field(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_cells_or_percentages() {
+        assert_eq!(parse_size("5"), Ok(Size::Cells(5)));
+        assert_eq!(parse_size("30%"), Ok(Size::Percent(30)));
+        for bad in ["", "0", "0%", "100%", "-1", "5x", "%"] {
+            assert!(parse_size(bad).is_err(), "{bad}");
+        }
+    }
+}

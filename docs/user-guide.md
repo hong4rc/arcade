@@ -104,6 +104,14 @@ The option `--socket <path>`, placed first on the command line, uses another soc
 | `arcade capture-pane [-t <pane>] [-p] [-S <line>] [-E <line>] [-J] [-N] [-e] [-a]` | Print the text of a pane: the screen and the history, also of a window that is not shown and of a session nobody is attached to. Section 5.16 |
 | `arcade wait-for [-S \| -L \| -U] <channel>` | Wait for a signal on a channel, send one (`-S`), take a lock (`-L`) or let it go (`-U`), as `tmux wait-for` does. Section 5.16 |
 | `arcade wait [-t <pane>] <condition> [--timeout <time>] [--follow] [--fresh] [--ready]` | Wait until a pane does something, then exit 0: `--output <regex>`, `--screen <regex>`, `--notify [<class>]`, `--idle <time>` or `--exit`. Section 5.16 |
+| `arcade new-window [-t <session>] [-n <name>] [-c <dir>] [-d] [-P [-F <format>]] [<command>...]` | Make a window in a session. It is shown, unless `-d`. `-P` prints the number of its pane (or what `-F` says). Section 5.17 |
+| `arcade split-window [-t <pane>] [-h \| -v] [-l <size>] [-c <dir>] [-d] [-P [-F <format>]] [<command>...]` | Split a pane: `-h` side by side, `-v` (the default) one above the other; `-l` is the size of the new pane, in cells or a percentage such as `30%`. The new pane takes the focus, unless `-d` |
+| `arcade select-pane [-t <pane>]`, `select-window [-t <window>]` | Give a pane the focus of its window; show a window |
+| `arcade rename-window [-t <window>] <name>`, `rename-session [-t <session>] <name>` | Rename (an empty window name gives the naming back to the automatic rule) |
+| `arcade kill-pane [-t <pane>]`, `kill-window [-t <window>]` | Close a pane or every pane of a window, as the key does |
+| `arcade resize-pane [-t <pane>] [-x <cols>] [-y <rows>] [-L\|-R\|-U\|-D [<cells>]] [-Z]` | Set the size of a pane, move its divider, or zoom it (`-Z` toggles) |
+| `arcade list-sessions [--json]`, `list-windows [-t <session>] [--json]` | One line per session (name, windows, panes, `attached`), or per window (session, number, name, panes, `*` for the one shown) |
+| `arcade display-message -p [-t <pane>] <format>` | Print a format filled in for a pane: `{session}`, `{number}` and `{name}` (of its window), `{title}`, `{program}`, `{directory}` (the whole path), `{pane}`, `{size}` |
 | `arcade notify list [--json]` | Print the notifications that wait, one per line: session, window number and name, pane, class, source, time waited, message (nothing, and exit 0, when none wait; `--json` for scripts). It only reads (section 5.9) |
 | `arcade run <command> [<argument>...]` | Run a named command (for example `session.detach`), meant for scripts. `arcade run session.new [<name>]` makes a session in the directory of the pane it is run from (a script with no pane: the directory of the session in use) and, when run inside an Arcade pane, switches that screen to it, as `arcade new` does; from a script outside Arcade it only makes it |
 | `arcade config check [--host kitty\|legacy] [<file>]` | Check a configuration file and list its errors, then the bindings that cannot work on the terminal (see 5.11), without a daemon |
@@ -610,6 +618,22 @@ rm -f "$ready"
 ```
 
 *Limits.* At most 256 commands wait at once (waits on panes and on channels together): the next one is refused with exit 1. For `--output` a line is looked at up to its first 16 KiB; the rest of a longer line is not kept (a program that prints a gigabyte with no line break costs the daemon no more memory than one line, and the line is matched once, on its start). A wait on `--output` makes the daemon copy what the pane prints to a thread of its own that matches the lines; measured on a very fast flood of plain text (about 300 MB/s) the pane ran roughly 8 to 12 percent slower while such a wait was registered, and within the noise on slower floods. The daemon does not wake up while nothing happens. A pane that prints faster than that thread can read ends the waits on its output with an error. A wait is dropped the moment its command ends, is killed or loses its connection, and when its pane, window or session closes. A command that is not read fast enough (`--follow` into a pipe nobody reads) is ended with an error when more than 4 MiB wait for it.
+
+**5.17 Making, choosing, renaming, closing and resizing from a script, and asking.** `new-window`, `split-window`, `select-pane`, `select-window`, `rename-window`, `rename-session`, `kill-pane`, `kill-window`, `resize-pane`, `list-sessions`, `list-windows` and `display-message` are spelled as tmux's. Each does what the key of the same name does, through the same code; they add no key and no setting.
+
+*Which target.* A pane is named as in 5.16. A session is its name (`work` or `work:`). A window is `<session>:<window>` (a number or a name; nothing after the colon is the window shown), or a bare number or name when the command runs in a pane (then it is a window of that pane's session). With no `-t` the command acts on the pane it runs in; outside a pane it stops with an error and never guesses. `list-windows` without `-t` lists every session.
+
+*Focus.* Without `-d`, a new window is shown and a new pane takes the focus, but only in the session the command names. A command run from a pane of one session never moves the screen of people in another. With `-d` nothing is switched.
+
+*The program.* `<command>...` is run directly; a single word with spaces in it is a shell command line, run by `/bin/sh -c`. Without a command the shell starts, in the directory of the pane (or `-c`). A window made by a command is named after the program unless `-n` is given.
+
+*Formats.* `-F` and `display-message` use `{field}` places filled in for one pane; write `{{` and `}}` for a brace. A field with nothing to say (a pane without a title) is empty, and the text around it stays. A name that is no field is an error. `-P` without `-F` prints `{pane}`: the number to give to `send-keys`, `wait` and `capture-pane`.
+
+```sh
+pane=$(arcade split-window -h -l 40% -d -P -c "$PWD" 'make watch')
+arcade wait -t "$pane" --output 'ready' --timeout 2m && arcade capture-pane -t "$pane" -S -5
+arcade kill-pane -t "$pane"
+```
 
 ## 6. Not built yet
 

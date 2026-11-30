@@ -31,7 +31,7 @@ fn plain(text: &str) -> String {
 impl Server {
     /// The windows a target names: `<session>:<window>`, or just `<window>` for those of every
     /// session. A window is its number, or its name. Several windows can match; none is an error.
-    fn find_windows(&self, text: &str) -> Result<Vec<(u64, u64)>, String> {
+    pub(super) fn find_windows(&self, text: &str) -> Result<Vec<(u64, u64)>, String> {
         let in_session = |session: &Session, window: &str| -> Vec<u64> {
             if let Ok(number) = window.parse::<usize>() {
                 let by_number: Vec<u64> = session

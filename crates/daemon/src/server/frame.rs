@@ -27,7 +27,7 @@ pub(super) fn tab_text(
         Field::Title => title.clone(),
         Field::Program => w.program.clone(),
         Field::Directory => w.directory.clone(),
-        Field::Session | Field::Number => String::new(),
+        Field::Session | Field::Number | Field::Pane | Field::Size => String::new(),
     });
     let mut out: Vec<status::TabPiece> = pieces
         .into_iter()
@@ -273,6 +273,7 @@ impl Server {
             Field::Title => title.clone(),
             Field::Program => window.program.clone(),
             Field::Directory => window.directory.clone(),
+            Field::Pane | Field::Size => String::new(),
         });
         clean_title(&text, TITLE_LIMIT * 2)
     }

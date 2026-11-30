@@ -1,7 +1,8 @@
 //! The commands that act on a pane from outside it: `list-panes`, `capture-pane`, `send-keys`,
-//! `wait-for` and `wait`.
+//! `wait-for` and `wait`, and the commands that make, choose, rename, close, resize and list.
 
 mod common;
 mod keys;
 mod listing;
+mod scripting;
 mod waits;

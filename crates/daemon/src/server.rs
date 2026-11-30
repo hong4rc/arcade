@@ -47,6 +47,7 @@ mod keys;
 mod mouse;
 mod notices;
 mod panetools;
+mod scripting;
 mod treeview;
 mod upgrade;
 mod waits;

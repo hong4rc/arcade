@@ -22,6 +22,10 @@ pub enum Field {
     Session,
     /// The window's number.
     Number,
+    /// The pane's number (the one `list-panes` and `notify list` print). Not in a tab.
+    Pane,
+    /// The pane's size, `<columns>x<rows>`. Not in a tab.
+    Size,
 }
 
 impl Field {
@@ -33,6 +37,8 @@ impl Field {
             "directory" => Field::Directory,
             "session" => Field::Session,
             "number" => Field::Number,
+            "pane" => Field::Pane,
+            "size" => Field::Size,
             _ => return None,
         })
     }
@@ -138,6 +144,18 @@ impl Template {
         out
     }
 
+    /// Fill the template in with every piece of text kept and an empty field left empty: what a
+    /// script asks for, where a missing title must not take its neighbours with it.
+    pub fn render_literal(&self, value: impl Fn(Field) -> String) -> String {
+        let mut out = String::new();
+        for (literal, field) in &self.parts {
+            out.push_str(literal);
+            out.push_str(&value(*field));
+        }
+        out.push_str(&self.tail);
+        out
+    }
+
     /// The text a template makes, as one string.
     pub fn render_text(&self, value: impl Fn(Field) -> String) -> String {
         self.render(value).into_iter().map(|p| p.text).collect()
@@ -155,6 +173,8 @@ mod tests {
         Field::Directory,
         Field::Session,
         Field::Number,
+        Field::Pane,
+        Field::Size,
     ];
 
     fn make(source: &str, empty: &[Field]) -> String {
@@ -169,6 +189,8 @@ mod tests {
                 Field::Directory => "dir",
                 Field::Session => "work",
                 Field::Number => "1",
+                Field::Pane => "7",
+                Field::Size => "80x24",
             }
             .to_string()
         })
@@ -203,6 +225,23 @@ mod tests {
         assert_eq!(make("({title})", &[]), "(T)");
         assert_eq!(make("{name} ({title})", &[Field::Title]), "sh");
         assert_eq!(make("{name} ({title})", &[]), "sh (T)");
+    }
+
+    #[test]
+    fn a_literal_render_keeps_the_text_around_an_empty_field() {
+        let t = Template::parse("{pane}:{title}|{size}", ALL).unwrap();
+        let made = t.render_literal(|f| match f {
+            Field::Pane => "7".into(),
+            Field::Size => "80x24".into(),
+            _ => String::new(),
+        });
+        assert_eq!(made, "7:|80x24");
+        assert_eq!(
+            Template::parse("{{x}}", ALL)
+                .unwrap()
+                .render_literal(|_| String::new()),
+            "{x}"
+        );
     }
 
     #[test]
