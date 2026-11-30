@@ -116,7 +116,8 @@ impl Server {
     }
 
     /// The window a `-t` names: `<session>:<window>` (a number or a name; nothing after the colon
-    /// is the one shown), a bare number or name in the session of the pane the command runs in,
+    /// is the one shown), `%<pane>` (the window that holds the pane), a bare number or name in the
+    /// session of the pane the command runs in,
     /// else the window of that pane.
     fn window_target(
         &self,
@@ -132,6 +133,12 @@ impl Server {
             return Ok((ctx.session, ctx.window));
         };
         let text = text.trim();
+        // `%<pane>` names the window that holds that pane, as in tmux.
+        if text.len() > 1 && text.starts_with('%') && text[1..].bytes().all(|b| b.is_ascii_digit())
+        {
+            let ctx = self.ctx_of_pane(self.resolve_target(text)?)?;
+            return Ok((ctx.session, ctx.window));
+        }
         let windows = if text.contains(':') {
             self.find_windows(text)?
         } else {

@@ -624,7 +624,7 @@ rm -f "$ready"
 
 **5.17 Making, choosing, renaming, closing and resizing from a script, and asking.** `new-window`, `split-window`, `select-pane`, `select-window`, `rename-window`, `rename-session`, `kill-pane`, `kill-window`, `resize-pane`, `list-sessions`, `list-windows` and `display-message` are spelled as tmux's. Each does what the key of the same name does, through the same code; they add no key and no setting.
 
-*Which target.* A pane is named as in 5.16. A session is its name (`work` or `work:`). A window is `<session>:<window>` (a number or a name; nothing after the colon is the window shown), or a bare number or name when the command runs in a pane (then it is a window of that pane's session). With no `-t` the command acts on the pane it runs in; outside a pane it stops with an error and never guesses. `list-windows` without `-t` lists every session.
+*Which target.* A pane is named as in 5.16. A session is its name (`work` or `work:`). A window is `<session>:<window>` (a number or a name; nothing after the colon is the window shown), `%<pane>` (the window that holds that pane, as in tmux: a script that kept the pane number from `new-window -P` can `rename-window -t %12 build` or `kill-window -t %12`; a bare number is always a window number), or a bare number or name when the command runs in a pane (then it is a window of that pane's session). With no `-t` the command acts on the pane it runs in; outside a pane it stops with an error and never guesses. `list-windows` without `-t` lists every session.
 
 *Focus.* Without `-d`, a new window is shown and a new pane takes the focus, but only in the session the command names. A command run from a pane of one session never moves the screen of people in another. With `-d` nothing is switched.
 

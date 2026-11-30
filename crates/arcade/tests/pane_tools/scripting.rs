@@ -638,3 +638,46 @@ fn the_list_of_variables_is_the_one_the_configuration_gives() {
     let listed = ok(&daemon, None, &["show-environment", "-t", "main"]);
     assert_eq!(listed, "MY_VAR=1\n");
 }
+
+#[test]
+fn a_window_command_accepts_the_number_of_a_pane_for_the_window_that_holds_it() {
+    let daemon = TestDaemon::start();
+    let (_c, _first) = session_running(&daemon, "main", "sleep 60");
+    let made = number(&ok(
+        &daemon,
+        None,
+        &[
+            "new-window",
+            "-t",
+            "main",
+            "-n",
+            "old",
+            "-d",
+            "-P",
+            "sleep",
+            "60",
+        ],
+    ));
+    let pct = format!("%{made}");
+    // Outside any pane, with only the pane number kept from `new-window -P`.
+    ok(&daemon, None, &["rename-window", "-t", &pct, "tests"]);
+    assert_eq!(windows(&daemon, "main")[1][2], "tests");
+    assert_eq!(shown(&daemon, "main"), "1");
+    ok(&daemon, None, &["select-window", "-t", &pct]);
+    assert_eq!(shown(&daemon, "main"), "2");
+    ok(&daemon, None, &["kill-window", "-t", &pct]);
+    let deadline = std::time::Instant::now() + arcade_testkit::WAIT;
+    while windows(&daemon, "main").len() != 1 {
+        assert!(std::time::Instant::now() < deadline, "the window stayed");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let why = fails(&daemon, None, &["rename-window", "-t", "%99999", "x"]);
+    assert!(why.contains("no such pane"), "{why}");
+    // A bare number stays a window number: it needs the session.
+    let why = fails(
+        &daemon,
+        None,
+        &["rename-window", "-t", &made.to_string(), "x"],
+    );
+    assert!(why.contains("session"), "{why}");
+}
