@@ -200,7 +200,7 @@ struct Pane {
     /// What `arcade send-keys` sent that did not fit ahead of the pane's own input yet.
     sends: std::collections::VecDeque<panetools::PendingSend>,
     /// The lines of the pane's output, while a wait on them is there (see `waits`).
-    tap: Option<crate::linewatch::Tap>,
+    tap: Option<crate::linewatch::TapHandle>,
     /// How many times output was read from the pane, and when the last time was.
     output_seq: u64,
     last_output: Instant,
@@ -1997,6 +1997,9 @@ impl Server {
                     break;
                 }
             }
+        }
+        if let Some(tap) = pane.tap.as_mut() {
+            tap.push();
         }
         // Answers the terminal wants to give to the program go back to it at once.
         let mut clipboard_writes = Vec::new();

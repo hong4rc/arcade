@@ -298,6 +298,199 @@ impl Tap {
     }
 }
 
+/// The most bytes, over all panes, that wait to be read by the threads that match patterns. A
+/// pane whose bytes would go past it is marked as having lost some, and its waits end with an
+/// error: the daemon never holds more, and never slows the pane to make room.
+const QUEUE_LIMIT: usize = 32 * 1024 * 1024;
+
+/// The most bytes of matching lines that wait for the daemon to take them, for one pane.
+/// The size a buffer of staged bytes starts with: a turn of the pane reads at most this much.
+const STAGE_SIZE: usize = 80 * 1024;
+
+const HITS_LIMIT: usize = 16 * 1024 * 1024;
+
+static QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+enum Message {
+    Data(Vec<u8>),
+    Add(u64, regex::bytes::Regex),
+    Remove(u64),
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+/// Lines that matched, each with its wait, and the bytes they hold.
+type Hits = (Vec<(u64, Vec<u8>)>, usize);
+
+#[derive(Default)]
+struct Shared {
+    hits: std::sync::Mutex<Hits>,
+    lagged: std::sync::atomic::AtomicBool,
+    /// Buffers the thread has read, to be filled again: a fresh buffer for each turn of the
+    /// pane would cost a page fault for each page.
+    pool: std::sync::Mutex<Vec<Vec<u8>>>,
+}
+
+/// What the daemon holds for a pane with a wait on its output. The splitting of the bytes into
+/// lines and the matching run on a thread of their own, so the loop that serves the panes only
+/// copies what a pane printed (one copy of each read, no more) and never runs a pattern. The
+/// thread ends when this is dropped.
+pub struct TapHandle {
+    tx: std::sync::mpsc::Sender<Message>,
+    shared: std::sync::Arc<Shared>,
+    waits: usize,
+    staged: Vec<u8>,
+}
+
+impl TapHandle {
+    /// Start the thread. It wakes the daemon's loop (`waker`) when lines matched.
+    pub fn spawn(waker: std::sync::Arc<mio::Waker>) -> TapHandle {
+        use std::sync::atomic::Ordering;
+        let (tx, rx) = std::sync::mpsc::channel::<Message>();
+        let shared = std::sync::Arc::new(Shared::default());
+        let theirs = shared.clone();
+        std::thread::Builder::new()
+            .name("arcade-wait-tap".to_string())
+            .spawn(move || {
+                let mut tap = Tap::new();
+                // A pane that prints a lot would wake a thread that waits for each message
+                // (a system call for each read of the pane). After the first message the
+                // thread lets a few milliseconds of output gather, then takes all of it.
+                let mut batch: Vec<Message> = Vec::new();
+                while let Ok(first) = rx.recv() {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    batch.push(first);
+                    while let Ok(next) = rx.try_recv() {
+                        batch.push(next);
+                    }
+                    for message in batch.drain(..) {
+                        match message {
+                            Message::Data(mut bytes) => {
+                                QUEUED.fetch_sub(bytes.capacity(), Ordering::Relaxed);
+                                tap.feed(&bytes);
+                                bytes.clear();
+                                {
+                                    let mut pool = theirs.pool.lock().unwrap();
+                                    if pool.len() < 8 {
+                                        pool.push(bytes);
+                                    }
+                                }
+                                let hits = tap.take_hits();
+                                if hits.is_empty() {
+                                    continue;
+                                }
+                                {
+                                    let mut held = theirs.hits.lock().unwrap();
+                                    for (wait, line) in hits {
+                                        held.1 += line.len();
+                                        held.0.push((wait, line));
+                                    }
+                                    if held.1 > HITS_LIMIT {
+                                        held.0.clear();
+                                        held.1 = 0;
+                                        theirs.lagged.store(true, Ordering::Relaxed);
+                                    }
+                                }
+                                let _ = waker.wake();
+                            }
+                            Message::Add(id, regex) => tap.add(id, regex),
+                            Message::Remove(id) => {
+                                tap.remove(id);
+                            }
+                            Message::Flush(ack) => {
+                                let _ = ack.send(());
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("start the thread that matches patterns");
+        TapHandle {
+            tx,
+            shared,
+            waits: 0,
+            staged: Vec::with_capacity(STAGE_SIZE),
+        }
+    }
+
+    /// Match every line from now on against `regex`, for the wait `id`.
+    pub fn add(&mut self, id: u64, regex: regex::bytes::Regex) {
+        self.push();
+        self.waits += 1;
+        let _ = self.tx.send(Message::Add(id, regex));
+    }
+
+    /// Stop matching for the wait `id`. True when no wait is left.
+    pub fn remove(&mut self, id: u64) -> bool {
+        self.push();
+        self.waits = self.waits.saturating_sub(1);
+        let _ = self.tx.send(Message::Remove(id));
+        self.shared
+            .hits
+            .lock()
+            .unwrap()
+            .0
+            .retain(|(wait, _)| *wait != id);
+        self.waits == 0
+    }
+
+    /// The bytes a program wrote: kept to be given to the thread by [`TapHandle::push`], which
+    /// the reader of the pane calls once after the reads of one turn.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        if !self.lagged() {
+            self.staged.extend_from_slice(bytes);
+        }
+    }
+
+    /// Give the thread what was fed. Costs one copy; nothing waits for the thread.
+    pub fn push(&mut self) {
+        use std::sync::atomic::Ordering;
+        if self.staged.is_empty() {
+            return;
+        }
+        let cost = self.staged.capacity();
+        if QUEUED.fetch_add(cost, Ordering::Relaxed) + cost > QUEUE_LIMIT {
+            QUEUED.fetch_sub(cost, Ordering::Relaxed);
+            self.shared.lagged.store(true, Ordering::Relaxed);
+            self.staged = Vec::new();
+            return;
+        }
+        let fresh = self
+            .shared
+            .pool
+            .lock()
+            .unwrap()
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(STAGE_SIZE));
+        let data = std::mem::replace(&mut self.staged, fresh);
+        let _ = self.tx.send(Message::Data(data));
+    }
+
+    /// Whether bytes were not read because the pane printed faster than the thread could match
+    /// (and the lines of the waits are not complete).
+    pub fn lagged(&self) -> bool {
+        self.shared
+            .lagged
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Wait until the thread has read everything sent so far (for a pane that is going away,
+    /// so that the lines it printed last are not lost). Gives up after two seconds.
+    pub fn flush(&mut self) {
+        self.push();
+        let (ack, done) = std::sync::mpsc::sync_channel(1);
+        if self.tx.send(Message::Flush(ack)).is_ok() {
+            let _ = done.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    }
+
+    /// The lines that matched since the last call, each with the wait it is for.
+    pub fn take_hits(&mut self) -> Vec<(u64, Vec<u8>)> {
+        let mut held = self.shared.hits.lock().unwrap();
+        held.1 = 0;
+        std::mem::take(&mut held.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +646,28 @@ mod tests {
         tap.feed(b"error\nok\n");
         assert_eq!(tap.take_hits().len(), 1);
         assert!(tap.remove(2));
+    }
+
+    #[test]
+    fn the_thread_matches_lines_in_order_and_a_wait_added_mid_line_skips_that_line() {
+        let poll = mio::Poll::new().unwrap();
+        let waker = std::sync::Arc::new(mio::Waker::new(poll.registry(), mio::Token(0)).unwrap());
+        let mut handle = TapHandle::spawn(waker);
+        handle.feed(b"old li");
+        handle.push();
+        handle.add(7, regex::bytes::Regex::new("^old|^new").unwrap());
+        handle.feed(b"ne\nnew one\nold two\nzzz\n");
+        handle.flush();
+        let hits = handle.take_hits();
+        let got: Vec<(u64, String)> = hits
+            .into_iter()
+            .map(|(w, l)| (w, String::from_utf8(l).unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![(7, "new one".to_string()), (7, "old two".to_string())]
+        );
+        assert!(!handle.lagged());
+        assert!(handle.remove(7));
     }
 }

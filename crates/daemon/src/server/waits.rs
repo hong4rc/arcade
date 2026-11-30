@@ -15,6 +15,7 @@ use arcade_proto::wait::{
 use super::notices::fields;
 use super::*;
 use crate::channels::Got;
+use crate::linewatch::TapHandle;
 use crate::notify::Class;
 use crate::screentext::{self, Options};
 
@@ -169,11 +170,14 @@ impl Server {
             return Err("--fresh is for --screen".to_string());
         }
         let id = self.next_wait;
+        let waker = self.waker.clone();
         let pane = self.panes.get_mut(&pane_id).ok_or("no such pane")?;
         let kind = match cond {
             "output" => {
                 let regex = compile(arg, false)?;
-                pane.tap.get_or_insert_with(Default::default).add(id, regex);
+                pane.tap
+                    .get_or_insert_with(|| TapHandle::spawn(waker.clone()))
+                    .add(id, regex);
                 Kind::Output
             }
             "screen" => Kind::Screen {
@@ -294,7 +298,7 @@ impl Server {
             .panes
             .get_mut(&pane_id)
             .and_then(|p| p.tap.as_mut())
-            .map(crate::linewatch::Tap::take_hits)
+            .map(TapHandle::take_hits)
             .unwrap_or_default();
         for (id, line) in hits {
             // A wait that was answered by an earlier line of this batch takes no more.
@@ -317,6 +321,35 @@ impl Server {
                     )),
                 );
             }
+        }
+    }
+
+    /// The thread that matches the lines of a pane could not keep up with the pane and bytes
+    /// were not read: the waits on its output cannot be trusted any more, and end with an error.
+    fn end_lagging_waits(&mut self, pane_id: u64) {
+        if !self
+            .panes
+            .get(&pane_id)
+            .and_then(|p| p.tap.as_ref())
+            .is_some_and(TapHandle::lagged)
+        {
+            return;
+        }
+        let ids: Vec<u64> = self
+            .waits
+            .iter()
+            .filter(|(_, w)| w.pane == pane_id && matches!(w.kind, Kind::Output))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.finish_wait(
+                id,
+                Err((
+                    EXIT_ERROR,
+                    "the pane printed faster than the wait could read: lines were missed, the wait ended"
+                        .to_string(),
+                )),
+            );
         }
     }
 
@@ -374,6 +407,7 @@ impl Server {
             .collect();
         for pane in tapped {
             self.deliver_hits(pane);
+            self.end_lagging_waits(pane);
         }
         let now = Instant::now();
         let mut screens = Vec::new();
@@ -443,6 +477,9 @@ impl Server {
             .collect();
         if ids.is_empty() {
             return;
+        }
+        if let Some(tap) = self.panes.get_mut(&pane_id).and_then(|p| p.tap.as_mut()) {
+            tap.flush();
         }
         self.deliver_hits(pane_id);
         for id in &ids {
