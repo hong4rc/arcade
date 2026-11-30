@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -497,6 +497,39 @@ impl Subject {
         }
     }
 
+    /// `ARCADE_BENCH_WAIT=<regex>`: a `arcade wait --output` on the pane of the session waits
+    /// for that pattern all through the run, so the cost of a wait that is registered shows up
+    /// in the same measurements. Returns the command that waits; it is ready when this returns.
+    fn hold_wait(&self, pattern: &str) -> R<std::process::Child> {
+        let listing = self.arcade(&["list-panes"])?;
+        let pane = listing
+            .lines()
+            .next()
+            .and_then(|line| line.split('\t').next())
+            .ok_or("list-panes shows no pane")?
+            .to_string();
+        let mut child = clean_env(
+            Command::new(&self.exe)
+                .arg("--socket")
+                .arg(&self.socket)
+                .args(["wait", "-t", &pane, "--output", pattern, "--ready"]),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+        register(Cleanup::Pid(child.id() as i32));
+        let mut first = String::new();
+        let mut stderr = std::io::BufReader::new(child.stderr.take().ok_or("no error output")?);
+        std::io::BufRead::read_line(&mut stderr, &mut first)?;
+        if first.trim() != "ready" {
+            return Err(format!("the wait did not become ready: {first:?}").into());
+        }
+        // Keep the pipe open: a closed one would end the command's writes with an error.
+        std::mem::forget(stderr);
+        Ok(child)
+    }
+
     /// Create an Arcade session through a client and let the client go: the session stays.
     fn arcade_session(&self, name: &str, script: &str) -> R<()> {
         let mut argv = self.arcade_argv(&["new", "-s", name]);
@@ -719,6 +752,10 @@ fn throughput_subject(config: &Config, kind: Kind, path: &Path, size: u64) -> R<
     wait_for("the first frame", Duration::from_secs(20), || {
         drain.snapshot().0 > 0
     })?;
+    let mut held = match (kind, std::env::var("ARCADE_BENCH_WAIT")) {
+        (Kind::Arcade, Ok(pattern)) if !pattern.is_empty() => Some(subject.hold_wait(&pattern)?),
+        _ => None,
+    };
     thread::sleep(Duration::from_millis(300));
     let before = drain.snapshot();
     let start = now_ns();
@@ -740,6 +777,11 @@ fn throughput_subject(config: &Config, kind: Kind, path: &Path, size: u64) -> R<
         "server_footprint_mb_after": round1(sys::footprint_mb(pid)),
         "server_rss_mb_after": round1(sys::rss_mb(pid)),
     });
+    if let Some(child) = held.as_mut() {
+        let _ = child.kill();
+        let _ = child.wait();
+        unregister_pid(child.id() as i32);
+    }
     drain.finish();
     drop(client);
     subject.stop();
