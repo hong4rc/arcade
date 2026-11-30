@@ -19,7 +19,7 @@ pub(super) struct PendingSend {
 const MAX_PENDING_SENDS: usize = 64;
 
 /// The most that goes into a pane's input in one step of a send that waits.
-const SEND_STEP: usize = 64 * 1024;
+pub(super) const SEND_STEP: usize = 64 * 1024;
 
 /// A text for one field of a tab separated line: no control character that would break the line.
 fn plain(text: &str) -> String {
@@ -318,7 +318,7 @@ impl Server {
         let pane = self.panes.get_mut(&pane_id)?;
         // What fits goes in as one piece, so that another command's bytes are never between
         // its own; what does not waits its turn, in order.
-        if pane.sends.is_empty() && pane.input.len() + bytes.len() <= PANE_INPUT_LIMIT {
+        if pane.sends.is_empty() && pane.input.len() + bytes.len() <= PANE_INPUT_SOFT_LIMIT {
             queue_pane_input(pane, &bytes);
             return Some((true, String::new()));
         }

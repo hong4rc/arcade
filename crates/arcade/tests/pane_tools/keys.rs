@@ -289,3 +289,83 @@ fn send_keys_without_a_target_outside_a_pane_is_an_error() {
     assert!(!err(&o).is_empty());
     let _ = AttachOptions::new();
 }
+
+/// A script sends a large text to the pane the person is looking at, whose program does not
+/// read yet. The person's own keyboard must still work: the prefix and a split.
+#[test]
+fn a_large_send_does_not_stop_the_keyboard_of_the_person_looking_at_the_pane() {
+    let daemon = TestDaemon::start();
+    let (mut client, pane) = session_running(&daemon, "frz", "stty raw -echo; sleep 30");
+    let payload = "x".repeat(600 * 1024);
+    let mut child = command(
+        daemon.socket(),
+        None,
+        &["send-keys", "-l", "--stdin", "-t", &pane.to_string()],
+    )
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(payload.as_bytes());
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    client.send(b"\x1b[109;5u");
+    client.send(b"|");
+    let started = Instant::now();
+    let mut count = 0;
+    while started.elapsed() < Duration::from_secs(4) {
+        count = panes(&daemon).len();
+        if count == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = writer.join();
+    assert_eq!(
+        count, 2,
+        "the person's keys were not read while the send waited"
+    );
+}
+
+/// A send that is killed while it waits for the program to read is dropped: what is left of it
+/// is not written later.
+#[test]
+fn killing_a_waiting_send_drops_what_is_left_of_it() {
+    let daemon = TestDaemon::start();
+    let out_file = daemon.dir().join("killed");
+    let script = format!(
+        "stty raw -echo; sleep 2; (sleep 3; pkill -P $$ -x cat) & cat > {}; echo finished; sleep 60",
+        out_file.display()
+    );
+    let (_c, pane) = session_running(&daemon, "kil", &script);
+    let size = 1_500_000usize;
+    let mut child = command(
+        daemon.socket(),
+        None,
+        &["send-keys", "-l", "--stdin", "-t", &pane.to_string()],
+    )
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all("y".repeat(size).as_bytes());
+    });
+    std::thread::sleep(Duration::from_millis(1000));
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = writer.join();
+    capture_until(&daemon, &pane.to_string(), &[], |t| t.contains("finished"));
+    let got = std::fs::metadata(&out_file).map(|m| m.len()).unwrap_or(0);
+    assert!(
+        got < 1_000_000,
+        "the rest of a killed send was written: {got} bytes"
+    );
+}

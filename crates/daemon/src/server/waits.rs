@@ -546,7 +546,6 @@ impl Server {
             self.finish_wait(id, Ok(()));
         }
         self.channels.forget_client(client);
-        // A send that waits for the pane to read goes on without its client; nothing to do.
     }
 
     /// The daemon stops or replaces its program: every wait is told, with a code that says so.

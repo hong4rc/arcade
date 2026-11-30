@@ -1063,12 +1063,15 @@ impl Server {
             .map(|s| s.current_window().focus)
     }
 
-    /// A client whose pane still has a lot of unwritten input is not read from for now.
+    /// A client whose pane still has a lot of unwritten input is not read from for now. A
+    /// script's send never leaves more than `PANE_INPUT_SOFT_LIMIT` plus one step of its own bytes
+    /// in the input, so the person is stopped only by input above that: while a script's send
+    /// waits for the program, the person's keys (the prefix, detach) are still read.
     fn client_blocked(&self, client_id: u64) -> bool {
         self.session_of_client(client_id)
             .and_then(|s| self.focus_pane_of(s))
             .and_then(|p| self.panes.get(&p))
-            .is_some_and(|p| p.input.len() >= PANE_INPUT_SOFT_LIMIT)
+            .is_some_and(|p| p.input.len() > PANE_INPUT_SOFT_LIMIT + panetools::SEND_STEP)
     }
 
     fn next_deadline(&self) -> Option<Duration> {
@@ -1551,6 +1554,9 @@ impl Server {
                 let _ = self.poll.registry().deregister(&mut client.stream);
                 self.targets.remove(&(id as usize));
                 self.forget_client_waits(id);
+                for pane in self.panes.values_mut() {
+                    pane.sends.retain(|send| send.client != id);
+                }
                 // A client that disappears only detaches; the session carries on.
                 let mut idle_panes = Vec::new();
                 let mut gone_from = Vec::new();
