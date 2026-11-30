@@ -61,6 +61,8 @@ pub enum ListCommand {
     Clear,
     /// In the list of sessions: make a session, show it and ask for its name.
     New,
+    /// In the list of buffers: copy the chosen buffer out to the clipboard.
+    Copy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +119,7 @@ pub enum Command {
     /// the pane that is looked at.
     NotificationNext,
     NotificationList,
+    BufferList,
     /// Clear the notification of the pane that has the focus, or of every pane.
     NotificationClear,
     NotificationClearAll,
@@ -235,6 +238,8 @@ const NAMES: &[(&str, Command)] = &[
     ("list.lift", Command::List(ListCommand::Lift)),
     ("list.clear", Command::List(ListCommand::Clear)),
     ("list.new", Command::List(ListCommand::New)),
+    ("list.copy", Command::List(ListCommand::Copy)),
+    ("buffer.list", Command::BufferList),
     ("notification.next", Command::NotificationNext),
     ("notification.list", Command::NotificationList),
     ("notification.clear", Command::NotificationClear),

@@ -74,6 +74,7 @@ pub struct KeyRow {
 fn group_of(command: &str) -> usize {
     match command {
         "pane.paste" | "copy.enter" => 3,
+        c if c.starts_with("buffer.") => 3,
         "tree.open" => 2,
         "keys.list" | "command.list" => 5,
         c if c.starts_with("pane.") => 0,
@@ -97,6 +98,7 @@ pub fn label_of(command: &str, args: &[String]) -> String {
         "pane.display-numbers" => "show pane numbers",
         "pane.close" => "close pane",
         "pane.paste" => "paste",
+        "buffer.list" => "choose a buffer",
         "pane.break" => "break to window",
         "pane.capture-keys" => "key capture (records typing)",
         "pane.move" => "move pane (tree)",

@@ -517,6 +517,14 @@ impl Server {
                 let text = f.get("format").ok_or("no format given")?;
                 self.expand_format(ctx.pane, text)
             }
+            "script.list-buffers"
+            | "script.show-buffer"
+            | "script.set-buffer"
+            | "script.delete-buffer"
+            | "script.paste-buffer" => self.buffer_script(name, &f, words, |s| {
+                let target = f.get("target").ok_or("no target pane given")?;
+                s.resolve_target(target)
+            }),
             other => Err(format!("unknown command: {other}")),
         }
     }

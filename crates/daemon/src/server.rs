@@ -42,6 +42,7 @@ use crate::render::Renderer;
 use keys::KeyState;
 
 mod actions;
+mod buffers;
 mod frame;
 mod keys;
 mod mouse;

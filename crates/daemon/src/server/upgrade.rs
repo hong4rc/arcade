@@ -497,6 +497,16 @@ impl Server {
             panes,
             clients,
             notices,
+            buffers: self
+                .clipboard
+                .all()
+                .iter()
+                .map(|b| crate::snapshot::BufferRecord {
+                    name: b.name.clone(),
+                    text: b.text.clone(),
+                    automatic: b.automatic,
+                })
+                .collect(),
         }
     }
 
@@ -513,7 +523,20 @@ impl Server {
         self.next_window = snap.next_window;
         self.use_counter = snap.use_counter;
         self.ever_had_session = snap.ever_had_session;
-        self.clipboard.restore(snap.clipboard.clone());
+        if snap.buffers.is_empty() {
+            self.clipboard.restore(snap.clipboard.clone());
+        } else {
+            self.clipboard.restore_all(
+                snap.buffers
+                    .iter()
+                    .map(|b| crate::clipboard::Buffer {
+                        name: b.name.clone(),
+                        text: b.text.clone(),
+                        automatic: b.automatic,
+                    })
+                    .collect(),
+            );
+        }
 
         for p in &snap.panes {
             let mut config = TermConfig::new(p.cols.max(1), p.rows.max(1));

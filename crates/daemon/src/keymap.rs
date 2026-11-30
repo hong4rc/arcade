@@ -269,6 +269,7 @@ pub struct ListKeys {
     pub filter_clear: Option<String>,
     pub clear: Option<String>,
     pub new: Option<String>,
+    pub copy: Option<String>,
 }
 
 impl ListKeys {
@@ -285,6 +286,7 @@ impl ListKeys {
             filter_clear: key("list.filter-clear"),
             clear: key("list.clear"),
             new: key("list.new"),
+            copy: key("list.copy"),
         }
     }
 }
@@ -604,6 +606,7 @@ impl Keymap {
         bind(t, ch('q'), "notification.clear", &[], false);
         bind(t, ch('['), "copy.enter", &[], false);
         bind(t, ch(']'), "pane.paste", &[], false);
+        bind(t, ch('b'), "buffer.list", &[], false);
         bind(t, ch(':'), "command.list", &[], false);
         bind(t, ch('?'), "keys.list", &[], false);
         bind(t, ch('d'), "session.detach", &[], false);
@@ -688,6 +691,8 @@ impl Keymap {
         );
         // Only the list of sessions uses this one; in the other lists a `+` is typed.
         bind(t, ch('+'), "list.new", &[], false);
+        // Only the list of buffers uses this one.
+        bind(t, ctrl('y'), "list.copy", &[], false);
     }
 
     fn fill_copy(&mut self, config: &KeysConfig) {

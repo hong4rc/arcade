@@ -109,6 +109,14 @@ commands:
                                   (-o: turn it off if it is on); no command stops it
                                   command ends, else it stays only when the command failed; -P prints
                                   its pane number; close it with the prefix and P
+  list-buffers [--json]           the buffers, newest first: name, bytes and the start of the text
+  show-buffer [-b <name>]         print a buffer (the newest without -b)
+  set-buffer [-b <name>] [-a] [--stdin | <text>]
+                                  make a buffer (-a: add to it); at most 50 buffers of 4 MiB
+  delete-buffer [-b <name>]       take a buffer away (the newest without -b)
+  paste-buffer [-t <pane>] [-b <name>] [-p] [-r] [-d]
+                                  type a buffer into a pane (-p: as a paste, -r: keep the line
+                                  breaks, -d: delete it after)
   show-environment [-t <session>] [-s]
                                   the variables that follow a client that attaches
                                   ([environment] update); -s prints shell commands:
@@ -276,6 +284,11 @@ fn run(mut args: Vec<String>) -> u8 {
         "respawn-pane" => script_tools::respawn_pane(&options.socket, rest),
         "respawn-window" => script_tools::respawn_window(&options.socket, rest),
         "pipe-pane" => script_tools::pipe_pane(&options.socket, rest),
+        "list-buffers" => script_tools::list_buffers(&options.socket, rest),
+        "show-buffer" => script_tools::show_buffer(&options.socket, rest),
+        "set-buffer" => script_tools::set_buffer(&options.socket, rest),
+        "delete-buffer" => script_tools::delete_buffer(&options.socket, rest),
+        "paste-buffer" => script_tools::paste_buffer(&options.socket, rest),
         "show-environment" => script_tools::show_environment(&options.socket, rest),
         "kill-server" => simple_command(&options, "server.kill", &[], None, true),
         "kill-session" => {

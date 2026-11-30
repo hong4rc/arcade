@@ -385,8 +385,8 @@ fn the_box_keeps_its_place_and_size_while_filtering() {
 #[test]
 fn a_wide_screen_has_two_columns_a_narrower_one_has_one_and_the_narrowest_cuts() {
     let daemon = TestDaemon::start();
-    // The author's usual window: two columns of groups, and the whole list without scrolling.
-    let client = open_at(&daemon, 120, 36);
+    // A wide and tall window: two columns of groups, and the whole list without scrolling.
+    let client = open_at(&daemon, 120, 38);
     let header = box_rows(&client)[2].clone();
     assert_eq!(header.matches("Action").count(), 2, "{header}");
     let text = box_rows(&client).join("\n");
@@ -397,7 +397,7 @@ fn a_wide_screen_has_two_columns_a_narrower_one_has_one_and_the_narrowest_cuts()
     let (x, y, w, h) = frame(&client);
     // A margin is kept around the box.
     assert!(
-        x >= 2 && y >= 1 && x + w <= 118 && y + h <= 35,
+        x >= 2 && y >= 1 && x + w <= 118 && y + h <= 37,
         "{x} {y} {w} {h}"
     );
     // One column that scrolls, with the heading of the group of the chosen row kept on top.

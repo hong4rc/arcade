@@ -1336,3 +1336,41 @@ fn a_pipe_pane_command_sees_the_end_of_its_input_at_an_upgrade() {
     }
     assert!(env.sessions().contains("main"));
 }
+
+/// Every buffer, with its name and the order of the newest first, is there after an upgrade, and
+/// the names go on from where they were.
+#[test]
+fn the_buffers_with_their_names_and_order_are_there_after_an_upgrade() {
+    let env = Env::new();
+    let new = env.copy_of_program("arcade-new");
+    assert!(
+        env.plain(&["new", "-d", "-s", "main", "/bin/sh", "-c", "sleep 600"])
+            .status
+            .success()
+    );
+    for args in [
+        vec!["set-buffer", "first"],
+        vec!["set-buffer", "-b", "mine", "Việt\nNam"],
+        vec!["set-buffer", "third"],
+    ] {
+        let o = env.plain(&args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+    }
+    let before = text(&env.plain(&["list-buffers"]));
+    assert_eq!(before.lines().count(), 3, "{before}");
+    let upgraded = env.upgrade_to(&new);
+    assert!(upgraded.status.success(), "{}", text(&upgraded));
+    assert!(env.replaced(), "{}", env.log());
+    assert_eq!(text(&env.plain(&["list-buffers"])), before);
+    assert_eq!(
+        text(&env.plain(&["show-buffer", "-b", "mine"])),
+        "Việt\nNam"
+    );
+    let o = env.plain(&["set-buffer", "after"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let after = text(&env.plain(&["list-buffers"]));
+    assert!(
+        after.starts_with("buffer0002: 5 bytes: \"after\"\n"),
+        "{after}"
+    );
+}

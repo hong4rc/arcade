@@ -25,6 +25,7 @@ const PART_TERMINAL: u8 = 4;
 const PART_CLIENT: u8 = 5;
 const PART_NOTICE: u8 = 6;
 const PART_PANE_KEPT: u8 = 7;
+const PART_BUFFER: u8 = 8;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
@@ -48,6 +49,9 @@ pub struct Snapshot {
     pub panes: Vec<PaneRecord>,
     pub clients: Vec<ClientRecord>,
     pub notices: Vec<NoticeRecord>,
+    /// Every buffer, the newest first. A snapshot from before there were several has none, and
+    /// then `clipboard` is the one buffer there was.
+    pub buffers: Vec<BufferRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +139,13 @@ pub struct ClientRecord {
     pub rows: u16,
     /// The client that asked for the upgrade and waits for the answer.
     pub requester: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BufferRecord {
+    pub name: String,
+    pub text: String,
+    pub automatic: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -363,6 +374,13 @@ impl Snapshot {
             o.u64(n.age_ms);
             part(&mut file, PART_NOTICE, &o);
         }
+        for b in &self.buffers {
+            let mut o = Out::default();
+            o.str(&b.name);
+            o.str(&b.text);
+            o.bool(b.automatic);
+            part(&mut file, PART_BUFFER, &o);
+        }
         file
     }
 }
@@ -505,6 +523,7 @@ impl Snapshot {
         let mut kept: Vec<PaneKept> = Vec::new();
         let mut clients = Vec::new();
         let mut notices = Vec::new();
+        let mut buffers = Vec::new();
         while file.at < data.len() {
             let tag = file.u8()?;
             let len = usize::try_from(file.u64()?).or_else(|_| damaged("a part is too long"))?;
@@ -526,6 +545,7 @@ impl Snapshot {
                 PART_PANE_KEPT => kept.push(read_kept(&mut i)?),
                 PART_CLIENT => clients.push(read_client(&mut i)?),
                 PART_NOTICE => notices.push(read_notice(&mut i)?),
+                PART_BUFFER => buffers.push(read_buffer(&mut i)?),
                 // A part of a kind this program does not know: skipped.
                 _ => continue,
             }
@@ -549,6 +569,7 @@ impl Snapshot {
         snapshot.panes = panes;
         snapshot.clients = clients;
         snapshot.notices = notices;
+        snapshot.buffers = buffers;
         Ok(snapshot)
     }
 }
@@ -570,9 +591,20 @@ fn read_meta(i: &mut In<'_>) -> Read<Snapshot> {
         panes: Vec::new(),
         clients: Vec::new(),
         notices: Vec::new(),
+        buffers: Vec::new(),
     };
     i.done()?;
     Ok(s)
+}
+
+fn read_buffer(i: &mut In<'_>) -> Read<BufferRecord> {
+    let b = BufferRecord {
+        name: i.str()?,
+        text: i.str()?,
+        automatic: i.bool()?,
+    };
+    i.done()?;
+    Ok(b)
 }
 
 fn read_session(i: &mut In<'_>) -> Read<SessionRecord> {
@@ -713,6 +745,18 @@ mod tests {
             use_counter: 12,
             ever_had_session: true,
             clipboard: Some("copied text\nwith a second line".into()),
+            buffers: vec![
+                BufferRecord {
+                    name: "buffer0001".into(),
+                    text: "copied text\nwith a second line".into(),
+                    automatic: true,
+                },
+                BufferRecord {
+                    name: "mine".into(),
+                    text: "Việt".into(),
+                    automatic: false,
+                },
+            ],
             sleep_guard_pid: Some(4242),
             sessions: vec![SessionRecord {
                 id: 1,

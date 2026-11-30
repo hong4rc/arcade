@@ -408,6 +408,7 @@ impl Server {
             Command::PaneZoom => self.zoom_pane(ctx),
             Command::PaneCopyInfo => self.copy_pane_info(ctx),
             Command::PaneDisplayNumbers => self.display_pane_numbers(ctx.session),
+            Command::BufferList => Ok(self.buffer_lines()),
             Command::PaneClose => {
                 if let Some(pane) = self.panes.get_mut(&ctx.pane) {
                     pane.exit_note = Some("closed".to_string());
@@ -789,6 +790,9 @@ impl Server {
         if kind == PickerKind::Notifications {
             return self.open_notifications(session_id, 0);
         }
+        if kind == PickerKind::Buffers {
+            return self.open_buffers(session_id, 0);
+        }
         if kind == PickerKind::Keys {
             let rows = self.key_rows(session_id);
             let headers = [
@@ -883,6 +887,7 @@ impl Server {
             PickerKind::Windows => "Windows",
             PickerKind::Commands => "Commands",
             PickerKind::Notifications => "Notifications",
+            PickerKind::Buffers => "Buffers",
         };
         if let Some(s) = self.sessions.get_mut(&session_id) {
             s.picker = Some(Picker::new(kind, title, items, selected));
@@ -969,11 +974,27 @@ impl Server {
             // Only the tree has anything to go into or lift.
             ListCommand::Left | ListCommand::Right | ListCommand::Lift => {}
             ListCommand::Clear => {
+                if picker.kind == PickerKind::Buffers {
+                    let (name, selected) =
+                        (picker.chosen().map(|i| i.name.clone()), picker.selected);
+                    if let Some(name) = name {
+                        self.delete_from_list(session_id, &name, selected);
+                    }
+                    return Ok(String::new());
+                }
                 if picker.kind == PickerKind::Notifications {
                     let (pane, selected) = (picker.chosen().map(|i| i.id as u64), picker.selected);
                     if let Some(pane) = pane {
                         return self.clear_from_list(session_id, pane, selected);
                     }
+                }
+            }
+            ListCommand::Copy => {
+                if picker.kind == PickerKind::Buffers {
+                    if let Some(name) = picker.chosen().map(|i| i.name.clone()) {
+                        self.copy_out_from_list(session_id, &name);
+                    }
+                    return Ok(String::new());
                 }
             }
             ListCommand::New => {
@@ -1049,6 +1070,12 @@ impl Server {
                             self.with_cause("the window list", |s| {
                                 s.select_window(session_id, window)
                             });
+                        }
+                        Ok(String::new())
+                    }
+                    PickerKind::Buffers => {
+                        if let Some(pane) = self.focus_pane_of(session_id) {
+                            self.paste_named(pane, Some(&name), true, false)?;
                         }
                         Ok(String::new())
                     }

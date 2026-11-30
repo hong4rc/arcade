@@ -495,3 +495,159 @@ fn respawn(socket: &Path, verb: &str, parsed: &Parsed, mut request_args: Vec<Str
         Err(code) => code,
     }
 }
+
+/// `arcade list-buffers [--json]`: the buffers, the newest first, as `<name>: <bytes> bytes: "<start>"`.
+pub fn list_buffers(socket: &Path, args: &[String]) -> u8 {
+    let parsed = match parse(args, &["--json"], &[]) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    if !parsed.rest.is_empty() {
+        return usage("list-buffers takes no arguments besides its options");
+    }
+    let text = match call(socket, "list-buffers", Vec::new()) {
+        Ok(t) => t,
+        Err(code) => return code,
+    };
+    let rows: Vec<Vec<&str>> = text
+        .lines()
+        .map(|l| l.splitn(3, '\t').collect::<Vec<_>>())
+        .filter(|f| f.len() == 3)
+        .collect();
+    let out = if parsed.has("--json") {
+        let items: Vec<String> = rows
+            .iter()
+            .map(|f| {
+                format!(
+                    "{{\"name\":{},\"bytes\":{},\"sample\":{}}}",
+                    json_text(f[0]),
+                    f[1].parse::<u64>().unwrap_or(0),
+                    json_text(f[2])
+                )
+            })
+            .collect();
+        format!("[{}]\n", items.join(","))
+    } else {
+        rows.iter()
+            .map(|f| format!("{}: {} bytes: \"{}\"\n", f[0], f[1], f[2]))
+            .collect()
+    };
+    emit(out.as_bytes());
+    0
+}
+
+/// The buffer of `-b`, as the field of a request.
+fn buffer_arg(parsed: &Parsed, request_args: &mut Vec<String>) {
+    if let Some(name) = parsed.value("-b") {
+        request_args.push(format!("buffer={name}"));
+    }
+}
+
+/// `arcade show-buffer [-b <name>]`: the text of a buffer (the newest), as it is.
+pub fn show_buffer(socket: &Path, args: &[String]) -> u8 {
+    let parsed = match parse(args, &[], &["-b"]) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    if !parsed.rest.is_empty() {
+        return usage("show-buffer takes no arguments besides its options");
+    }
+    let mut request_args = Vec::new();
+    buffer_arg(&parsed, &mut request_args);
+    match call(socket, "show-buffer", request_args) {
+        Ok(text) => {
+            emit(text.as_bytes());
+            0
+        }
+        Err(code) => code,
+    }
+}
+
+const BUFFER_STDIN_LIMIT: u64 = 4 * 1024 * 1024 + 1;
+
+/// `arcade set-buffer [-b <name>] [-a] [--stdin | <text>]`: make a buffer, or add to one with `-a`.
+pub fn set_buffer(socket: &Path, args: &[String]) -> u8 {
+    let parsed = match parse(args, &["-a", "--stdin"], &["-b"]) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let text = if parsed.has("--stdin") {
+        if !parsed.rest.is_empty() {
+            return usage("--stdin and a text cannot be used together");
+        }
+        let mut bytes = Vec::new();
+        if let Err(e) = std::io::Read::read_to_end(
+            &mut std::io::Read::take(std::io::stdin().lock(), BUFFER_STDIN_LIMIT),
+            &mut bytes,
+        ) {
+            return fail(&format!("cannot read the standard input: {e}"));
+        }
+        if bytes.len() as u64 >= BUFFER_STDIN_LIMIT {
+            return fail("the standard input is too long: at most 4 MiB in a buffer");
+        }
+        match String::from_utf8(bytes) {
+            Ok(t) => t,
+            Err(_) => return fail("the standard input is not UTF-8 text"),
+        }
+    } else {
+        match &parsed.rest[..] {
+            [one] => one.clone(),
+            [] => return usage("set-buffer needs a text (or --stdin)"),
+            _ => return usage("set-buffer takes one text: put it in quotes"),
+        }
+    };
+    let mut request_args = Vec::new();
+    buffer_arg(&parsed, &mut request_args);
+    if parsed.has("-a") {
+        request_args.push("append=1".to_string());
+    }
+    request_args.push("--".to_string());
+    request_args.push(text);
+    match call(socket, "set-buffer", request_args) {
+        Ok(_) => 0,
+        Err(code) => code,
+    }
+}
+
+/// `arcade delete-buffer [-b <name>]`: take a buffer away (the newest without a name).
+pub fn delete_buffer(socket: &Path, args: &[String]) -> u8 {
+    let parsed = match parse(args, &[], &["-b"]) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    if !parsed.rest.is_empty() {
+        return usage("delete-buffer takes no arguments besides its options");
+    }
+    let mut request_args = Vec::new();
+    buffer_arg(&parsed, &mut request_args);
+    match call(socket, "delete-buffer", request_args) {
+        Ok(_) => 0,
+        Err(code) => code,
+    }
+}
+
+/// `arcade paste-buffer [-t <pane>] [-b <name>] [-p] [-r] [-d]`: type a buffer into a pane.
+pub fn paste_buffer(socket: &Path, args: &[String]) -> u8 {
+    let parsed = match parse(args, &["-p", "-r", "-d"], &["-t", "-b"]) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    if !parsed.rest.is_empty() {
+        return usage("paste-buffer takes no arguments besides its options");
+    }
+    let pane = match target(socket, parsed.value("-t")) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    let mut request_args = vec![format!("target={pane}")];
+    buffer_arg(&parsed, &mut request_args);
+    for (flag, field) in [("-p", "bracketed=1"), ("-r", "raw=1"), ("-d", "delete=1")] {
+        if parsed.has(flag) {
+            request_args.push(field.to_string());
+        }
+    }
+    match call(socket, "paste-buffer", request_args) {
+        Ok(_) => 0,
+        Err(code) => code,
+    }
+}

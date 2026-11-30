@@ -664,6 +664,7 @@ impl Server {
             ("keys.list", true) => Some(PickerKind::Keys),
             ("command.list", true) => Some(PickerKind::Commands),
             ("notification.list", true) => Some(PickerKind::Notifications),
+            ("buffer.list", true) => Some(PickerKind::Buffers),
             _ => None,
         };
         if let Some(kind) = picker {

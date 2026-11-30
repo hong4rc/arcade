@@ -30,6 +30,8 @@ pub enum PickerKind {
     Commands,
     /// Go to the pane on the line, which has a notification; Delete clears it.
     Notifications,
+    /// Paste the buffer on the line; Delete takes it away, and one key copies it out.
+    Buffers,
 }
 
 pub struct Item {
@@ -261,14 +263,20 @@ impl Picker {
             PickerKind::MoveWindow => "move here",
             PickerKind::Keys | PickerKind::Commands => "run",
             PickerKind::Windows | PickerKind::Notifications | PickerKind::Sessions => "go",
+            PickerKind::Buffers => "paste",
         };
         let typing = if filtered {
             keys_item(&[&keys.filter_clear], "clear filter")
         } else {
             Some(Hint::words("type to filter"))
         };
-        let clear = (self.kind == PickerKind::Notifications)
-            .then(|| keys_item(&[&keys.clear], "clear"))
+        let clear = match self.kind {
+            PickerKind::Notifications => keys_item(&[&keys.clear], "clear"),
+            PickerKind::Buffers => keys_item(&[&keys.clear], "delete"),
+            _ => None,
+        };
+        let copy = (self.kind == PickerKind::Buffers)
+            .then(|| keys_item(&[&keys.copy], "copy out"))
             .flatten();
         let new_session = (self.kind == PickerKind::Sessions)
             .then(|| keys_item(&[&keys.new], "new session"))
@@ -278,6 +286,7 @@ impl Picker {
             (keys_item(&[&keys.select], go), 3),
             (new_session, 3),
             (clear, 2),
+            (copy, 2),
             (typing, 1),
             (keys_item(&[&keys.cancel], "close"), 9),
         ]
@@ -710,6 +719,7 @@ mod tests {
             PickerKind::Keys,
             PickerKind::Commands,
             PickerKind::Notifications,
+            PickerKind::Buffers,
             PickerKind::MoveWindow,
         ] {
             let mut p = Picker::new(kind, "List", items(&["a", "b", "c"]), 0);
