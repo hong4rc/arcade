@@ -342,17 +342,15 @@ pub fn paste(text: &[u8], bracketed: bool) -> Vec<u8> {
     if !bracketed {
         return text.to_vec();
     }
-    let mut body = text.to_vec();
-    // Taking one out may join the pieces around it into another: go on until none is left.
-    loop {
-        let before = body.len();
-        for marker in [PASTE_START, PASTE_END] {
-            while let Some(at) = body.windows(marker.len()).position(|w| w == marker) {
-                body.drain(at..at + marker.len());
-            }
-        }
-        if body.len() == before {
-            break;
+    // One pass into a new buffer: after each byte, a marker at the end of what is kept is dropped,
+    // so pieces that join into a marker are caught too, and the work stays linear.
+    let mut body: Vec<u8> = Vec::with_capacity(text.len());
+    for &byte in text {
+        body.push(byte);
+        if body.ends_with(PASTE_START) {
+            body.truncate(body.len() - PASTE_START.len());
+        } else if body.ends_with(PASTE_END) {
+            body.truncate(body.len() - PASTE_END.len());
         }
     }
     let mut out = Vec::with_capacity(body.len() + 12);
@@ -532,5 +530,30 @@ mod tests {
         let request = Request::parse(Mode::Keys, 1, &words(&["hi", "Enter", "C-c"])).unwrap();
         assert_eq!(request.keys().count(), 2);
         assert_eq!(key("Enter").code, Code::Named(Named::Enter));
+    }
+
+    #[test]
+    fn a_paste_of_nothing_but_markers_is_cleaned_in_linear_time() {
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            while text.len() < 4 << 20 {
+                text.extend_from_slice(PASTE_END);
+            }
+            let started = std::time::Instant::now();
+            let out = paste(&text, true);
+            let _ = done.send((started.elapsed(), out));
+        });
+        let (elapsed, out) = result
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("cleaning 4 MiB of markers took more than 10 s");
+        assert_eq!(out, [PASTE_START, PASTE_END].concat());
+        assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+    }
+
+    #[test]
+    fn markers_that_join_into_a_marker_once_one_is_taken_out_are_all_gone() {
+        let text = b"a\x1b[20\x1b[201~1~b\x1b[\x1b[200~201~c";
+        assert_eq!(paste(text, true), b"\x1b[200~abc\x1b[201~");
     }
 }
