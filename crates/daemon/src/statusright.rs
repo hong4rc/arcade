@@ -367,8 +367,12 @@ fn percent(value: Option<f64>) -> String {
     }
 }
 
-/// Run a command and return the first line it printed, or nothing when it did not end in time
-/// (it is then killed, with everything it started) or could not run.
+/// Run a command and return the first line it printed, or nothing when it printed none in time
+/// (it is then killed, with everything it started) or could not run. The output is read while
+/// the command runs, up to the end of the first line or `MAX_OUTPUT` bytes, so a command that
+/// prints a lot is never stuck on a full pipe, and what it left running in the background does
+/// not keep the answer waiting. The command and what it started are killed when the answer is
+/// in.
 fn run_command(run: &str, timeout: Duration) -> Option<String> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
@@ -383,29 +387,31 @@ fn run_command(run: &str, timeout: Duration) -> Option<String> {
         .spawn()
         .ok()?;
     let pid = child.id();
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() >= deadline => {
-                // SAFETY: signalling the command's own process group, which has not been waited for.
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGKILL);
+    let mut stdout = child.stdout.take()?;
+    let (done, answer) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("arcade-status-read".to_string())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let mut buf = [0u8; 512];
+            while bytes.len() < MAX_OUTPUT && !bytes.contains(&b'\n') {
+                match stdout.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => bytes.extend_from_slice(&buf[..n.min(MAX_OUTPUT - bytes.len())]),
                 }
-                let _ = child.wait();
-                return None;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(_) => return None,
-        }
+            let _ = done.send(bytes);
+        });
+    let bytes = match reader {
+        Ok(_) => answer.recv_timeout(timeout).ok(),
+        Err(_) => None,
+    };
+    // SAFETY: signalling the command's own process group, which has not been waited for.
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
     }
-    let mut bytes = Vec::new();
-    child
-        .stdout
-        .take()?
-        .take(MAX_OUTPUT as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    let _ = child.wait();
+    let bytes = bytes?;
     let text = String::from_utf8_lossy(&bytes);
     Some(text.lines().next().unwrap_or("").trim().to_string())
 }
@@ -546,5 +552,33 @@ mod tests {
             "one run took two seconds and the interval is one"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_command_that_prints_a_lot_still_gives_its_first_line() {
+        let started = Instant::now();
+        let got = run_command("echo first; yes | head -c 300000", Duration::from_secs(5));
+        assert_eq!(got.as_deref(), Some("first"));
+        assert!(started.elapsed() < Duration::from_secs(4));
+        let got = run_command("yes | head -c 300000", Duration::from_secs(5));
+        assert_eq!(got.as_deref(), Some("y"));
+    }
+
+    #[test]
+    fn a_child_left_running_in_the_background_does_not_hold_the_answer_past_the_limit() {
+        let started = Instant::now();
+        let got = run_command("(sleep 6 &); echo hi", Duration::from_secs(1));
+        let took = started.elapsed();
+        assert_eq!(got.as_deref(), Some("hi"));
+        assert!(took < Duration::from_millis(1500), "{took:?}");
+    }
+
+    #[test]
+    fn a_command_that_prints_no_line_end_gives_at_most_the_size_limit() {
+        let got = run_command(
+            "head -c 20000 /dev/zero | tr '\\0' 'a'",
+            Duration::from_secs(5),
+        );
+        assert_eq!(got.map(|g| g.len()), Some(MAX_OUTPUT));
     }
 }
