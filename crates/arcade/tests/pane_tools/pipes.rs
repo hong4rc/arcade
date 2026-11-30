@@ -299,3 +299,27 @@ fn usage_mistakes_are_refused_and_outside_a_pane_there_is_no_guess() {
     assert_ne!(code(&o), 0);
     assert!(err(&o).contains("no such pane"), "{}", err(&o));
 }
+
+/// A command that never reads loses bytes: the loss is in `window log` as soon as it begins, not
+/// only once the queue has room again (which never comes for a command that does not read).
+#[test]
+fn a_pipe_that_never_reads_is_said_to_lose_bytes_in_the_window_log() {
+    let daemon = TestDaemon::start();
+    let (_c, pane) = session_running(
+        &daemon,
+        "drp",
+        "read x; head -c 20000000 /dev/zero | tr '\\0' 'a'; echo; echo END; sleep 60",
+    );
+    let p = pane.to_string();
+    let o = run(&daemon, None, &["pipe-pane", "-t", &p, "sleep 600"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let o = run(&daemon, None, &["send-keys", "-t", &p, "Enter"]);
+    assert_eq!(code(&o), 0);
+    capture_until(&daemon, &p, &[], |t| t.contains("END"));
+    std::thread::sleep(Duration::from_millis(500));
+    let log = out(&run(&daemon, None, &["window", "log"]));
+    assert!(
+        log.contains("dropped"),
+        "20 MB went past a 4 MiB queue and the log says nothing:\n{log}"
+    );
+}

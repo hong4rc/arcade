@@ -44,7 +44,18 @@ pub struct PipeHandle {
     staged: Vec<u8>,
     /// Bytes dropped since the queue last had room for a line that says so.
     dropped: u64,
+    /// The first drop of this run of losses has been reported.
+    began_said: bool,
     pid: u32,
+}
+
+/// What a push has to say about the bytes the queue could not hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loss {
+    /// Bytes began to be dropped just now (said once until the loss is written into the stream).
+    Began,
+    /// The loss of this many bytes has just been written into the stream.
+    Told(u64),
 }
 
 /// The line that stands in the stream for bytes that were dropped.
@@ -106,6 +117,7 @@ impl PipeHandle {
             shared,
             staged: Vec::new(),
             dropped: 0,
+            began_said: false,
             pid,
         })
     }
@@ -115,9 +127,9 @@ impl PipeHandle {
         self.staged.extend_from_slice(bytes);
     }
 
-    /// Give the thread what was fed (one copy; nothing waits for the thread). Returns the number
-    /// of bytes whose loss has just been written into the stream, when it has.
-    pub fn push(&mut self) -> Option<u64> {
+    /// Give the thread what was fed (one copy; nothing waits for the thread). Says so when bytes
+    /// began to be dropped (once), and when the loss has just been written into the stream.
+    pub fn push(&mut self) -> Option<Loss> {
         if self.staged.is_empty() {
             return None;
         }
@@ -126,18 +138,20 @@ impl PipeHandle {
             return None;
         };
         if s.finished || s.queued + chunk.len() > QUEUE_LIMIT {
-            if !s.finished {
-                self.dropped += chunk.len() as u64;
+            if s.finished {
+                return None;
             }
-            return None;
+            self.dropped += chunk.len() as u64;
+            return (!std::mem::replace(&mut self.began_said, true)).then_some(Loss::Began);
         }
         let mut told = None;
         if self.dropped > 0 {
             let line = dropped_line(self.dropped).into_bytes();
             s.queued += line.len();
             s.queue.push_back(line);
-            told = Some(self.dropped);
+            told = Some(Loss::Told(self.dropped));
             self.dropped = 0;
+            self.began_said = false;
         }
         s.queued += chunk.len();
         s.queue.push_back(chunk);
@@ -276,16 +290,20 @@ mod tests {
         let mut handle = PipeHandle::spawn("sleep 30", Path::new("/"), &[], waker()).unwrap();
         let block = vec![b'x'; 1024 * 1024];
         // The thread may take one block into the pipe's own buffer; the rest queues, then drops.
-        let mut told = None;
+        let mut said = Vec::new();
         let mut sent = 0usize;
         for _ in 0..40 {
             handle.feed(&block);
             sent += block.len();
-            if let Some(n) = handle.push() {
-                told = Some(n);
+            if let Some(loss) = handle.push() {
+                said.push(loss);
             }
         }
-        assert!(told.is_none(), "no room has come back yet");
+        assert_eq!(
+            said,
+            [Loss::Began],
+            "said once at the first drop, and not again"
+        );
         assert!(handle.dropped > 0, "{sent} bytes went in and none dropped");
         assert!(handle.dropped as usize + QUEUE_LIMIT <= sent + 70 * 1024);
         let line = dropped_line(7);

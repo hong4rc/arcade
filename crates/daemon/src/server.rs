@@ -2239,13 +2239,16 @@ impl Server {
         for mark in marks {
             self.command_mark(pane_id, mark);
         }
-        if let Some(bytes) = pipe_told {
-            self.note_pane(
-                pane_id,
-                format!(
+        if let Some(loss) = pipe_told {
+            let text = match loss {
+                crate::pipeout::Loss::Began => format!(
+                    "pipe-pane of pane {pane_id}: bytes are being dropped, the command is not reading fast enough"
+                ),
+                crate::pipeout::Loss::Told(bytes) => format!(
                     "pipe-pane of pane {pane_id}: {bytes} bytes dropped, the command did not read fast enough"
                 ),
-            );
+            };
+            self.note_pane(pane_id, text);
         }
         ended
     }
