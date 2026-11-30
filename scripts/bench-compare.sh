@@ -139,10 +139,10 @@ run_one() { # run_one <side> <key> <n>
   [ -n "$CONFIG_B" ] && env_notify=(ARCADE_BENCH_NOTIFY=1)
   t0=$(date +%s)
   if [ "$FULL" = 1 ]; then
-    (cd "$REPO" && env ${env_notify[@]+"${env_notify[@]}"} ARCADE_BENCH_EXE="$CACHE/bin/$key/arcade" ARCADE_CONFIG="$config" \
+    (cd "$REPO" && env -u ARCADE -u ARCADE_PANE -u ARCADE_SOCKET ${env_notify[@]+"${env_notify[@]}"} ARCADE_BENCH_EXE="$CACHE/bin/$key/arcade" ARCADE_CONFIG="$config" \
       ARCADE_BENCH_OUT="$dir" "$CACHE/bin/$B_KEY/arcade-bench" --subjects arcade --tests throughput,latency >"$dir/log.txt" 2>&1)
   else
-    (cd "$REPO" && env ${env_notify[@]+"${env_notify[@]}"} ARCADE_BENCH_LOADS=plain,colored,fullscreen ARCADE_BENCH_EXE="$CACHE/bin/$key/arcade" \
+    (cd "$REPO" && env -u ARCADE -u ARCADE_PANE -u ARCADE_SOCKET ${env_notify[@]+"${env_notify[@]}"} ARCADE_BENCH_LOADS=plain,colored,fullscreen ARCADE_BENCH_EXE="$CACHE/bin/$key/arcade" \
       ARCADE_CONFIG="$config" ARCADE_BENCH_OUT="$dir" "$CACHE/bin/$B_KEY/arcade-bench" --quick --subjects arcade \
       --tests throughput,latency >"$dir/log.txt" 2>&1)
   fi

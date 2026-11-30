@@ -56,6 +56,7 @@ fn clean_env(command: &mut Command) -> &mut Command {
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
         .env_remove("ARCADE")
+        .env_remove("ARCADE_PANE")
         .env_remove("ARCADE_SOCKET")
 }
 
@@ -1909,4 +1910,34 @@ fn main() -> std::process::ExitCode {
     drop(guard);
     let _: io::Result<()> = Ok(());
     code
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    #[test]
+    fn a_process_of_the_benchmark_never_sees_the_pane_the_author_works_in() {
+        let mut command = Command::new("/usr/bin/env");
+        command
+            .env("ARCADE", "/bogus/socket")
+            .env("ARCADE_PANE", "363")
+            .env("ARCADE_SOCKET", "/bogus/other")
+            .env("TMUX", "/bogus,1,0")
+            .env("TMUX_PANE", "%9");
+        let out = clean_env(&mut command).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        for name in [
+            "ARCADE=",
+            "ARCADE_PANE=",
+            "ARCADE_SOCKET=",
+            "TMUX=",
+            "TMUX_PANE=",
+        ] {
+            assert!(
+                !text.lines().any(|l| l.starts_with(name)),
+                "{name} reached the process:\n{text}"
+            );
+        }
+    }
 }

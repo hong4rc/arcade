@@ -59,7 +59,8 @@ pub fn spawn_pty(argv: &[String], cols: u16, rows: u16) -> io::Result<Pty> {
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
         .env_remove("ARCADE")
-        .env_remove("ARCADE_PANE");
+        .env_remove("ARCADE_PANE")
+        .env_remove("ARCADE_SOCKET");
     command.env("TERM", "xterm-256color");
     command
         .stdin(Stdio::from(slave.try_clone()?))
