@@ -312,18 +312,17 @@ impl Tap {
     }
 }
 
-/// The most bytes, over all panes, that wait to be read by the threads that match patterns. A
-/// pane whose bytes would go past it is marked as having lost some, and its waits end with an
-/// error: the daemon never holds more, and never slows the pane to make room.
-const QUEUE_LIMIT: usize = 32 * 1024 * 1024;
+/// The most bytes that wait to be read by the thread that matches the patterns of one pane (the
+/// bytes themselves, not the room set aside for them). A pane whose bytes would go past it is
+/// marked as having lost some, and its waits end with an error: the daemon never holds more for
+/// it, never slows the pane to make room, and a pane that prints a lot costs the others nothing.
+const QUEUE_LIMIT: usize = 8 * 1024 * 1024;
 
 /// The most bytes of matching lines that wait for the daemon to take them, for one pane.
 /// The size a buffer of staged bytes starts with: a turn of the pane reads at most this much.
 const STAGE_SIZE: usize = 80 * 1024;
 
 const HITS_LIMIT: usize = 16 * 1024 * 1024;
-
-static QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 enum Message {
     Data(Vec<u8>),
@@ -339,6 +338,8 @@ type Hits = (Vec<(u64, Vec<u8>)>, usize);
 struct Shared {
     hits: std::sync::Mutex<Hits>,
     lagged: std::sync::atomic::AtomicBool,
+    /// Bytes given to the thread that it has not read yet.
+    queued: std::sync::atomic::AtomicUsize,
     /// Buffers the thread has read, to be filled again: a fresh buffer for each turn of the
     /// pane would cost a page fault for each page.
     pool: std::sync::Mutex<Vec<Vec<u8>>>,
@@ -384,7 +385,7 @@ impl TapHandle {
                     for message in batch.drain(..) {
                         match message {
                             Message::Data(mut bytes) => {
-                                QUEUED.fetch_sub(bytes.capacity(), Ordering::Relaxed);
+                                theirs.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
                                 tap.feed(&bytes);
                                 bytes.clear();
                                 {
@@ -465,9 +466,9 @@ impl TapHandle {
         if self.staged.is_empty() {
             return;
         }
-        let cost = self.staged.capacity();
-        if QUEUED.fetch_add(cost, Ordering::Relaxed) + cost > QUEUE_LIMIT {
-            QUEUED.fetch_sub(cost, Ordering::Relaxed);
+        let cost = self.staged.len();
+        if self.shared.queued.fetch_add(cost, Ordering::Relaxed) + cost > QUEUE_LIMIT {
+            self.shared.queued.fetch_sub(cost, Ordering::Relaxed);
             self.shared.lagged.store(true, Ordering::Relaxed);
             self.staged = Vec::new();
             return;
@@ -703,5 +704,40 @@ mod tests {
             .map(|(_, l)| String::from_utf8(l).unwrap())
             .collect();
         assert_eq!(got, vec!["next".to_string()]);
+    }
+
+    #[test]
+    fn a_pane_that_floods_a_slow_thread_does_not_make_a_quiet_pane_lose_lines() {
+        let poll = mio::Poll::new().unwrap();
+        let waker = std::sync::Arc::new(mio::Waker::new(poll.registry(), mio::Token(0)).unwrap());
+        let mut flood = TapHandle::spawn(waker.clone(), false).unwrap();
+        flood.add(
+            1,
+            regex::bytes::RegexBuilder::new(r"(?i)(\w{1,30}\s){1,30}ZZZ$")
+                .size_limit(1 << 28)
+                .build()
+                .unwrap(),
+        );
+        let line =
+            "Việt Nam đẹp lắm, những cánh đồng lúa chín vàng rực rỡ dưới nắng chiều\n".repeat(900);
+        let chunk = &line.as_bytes()[..60_000];
+        for _ in 0..2000 {
+            flood.feed(chunk);
+            flood.push();
+            if flood.lagged() {
+                break;
+            }
+        }
+        assert!(flood.lagged(), "the flood never reached the limit");
+        let mut quiet = TapHandle::spawn(waker, false).unwrap();
+        quiet.add(2, regex::bytes::Regex::new("^x$").unwrap());
+        quiet.feed(b"x\n");
+        quiet.push();
+        assert!(
+            !quiet.lagged(),
+            "a quiet pane was marked as having lost lines"
+        );
+        quiet.flush();
+        assert_eq!(quiet.take_hits().len(), 1);
     }
 }
