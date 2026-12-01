@@ -17,6 +17,14 @@ use std::collections::BTreeSet;
 /// How many different images one pane may have at the host at a time.
 pub const IMAGES_PER_PANE: usize = 64;
 
+/// Keys of the control part that are written to the host for each action; every other key is
+/// left out, so nothing the host would read as a file, a position or another image is written.
+const TRANSMIT_KEYS: &[&str] = &[
+    "a", "f", "s", "v", "i", "m", "o", "U", "c", "r", "p", "C", "z",
+];
+const PLACE_KEYS: &[&str] = &["a", "i", "p", "U", "c", "r", "C", "z"];
+const DELETE_KEYS: &[&str] = &["a", "d", "i", "p"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Chunks {
     #[default]
@@ -66,6 +74,10 @@ impl<'a> Command<'a> {
             if k.len() != 1 || !k.bytes().all(|b| b.is_ascii_alphabetic()) || !valid_value(v) {
                 return None;
             }
+            // The host keeps the last of a repeated key and a check here would see the first.
+            if keys.iter().any(|(seen, _)| *seen == k) {
+                return None;
+            }
             keys.push((k, v));
         }
         if !payload
@@ -89,12 +101,12 @@ impl<'a> Command<'a> {
         self.get("m") == Some("1")
     }
 
-    /// The command for the host: its own keys but `q`, then `q=2`.
-    fn for_host(&self) -> Vec<u8> {
+    /// The command for the host: the keys of `allowed` it has, then `q=2`.
+    fn for_host(&self, allowed: &[&str]) -> Vec<u8> {
         let mut control: Vec<String> = self
             .keys
             .iter()
-            .filter(|(k, _)| *k != "q")
+            .filter(|(k, _)| allowed.contains(k))
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         control.push("q=2".to_string());
@@ -118,7 +130,11 @@ impl PaneImages {
             if !cmd.more() {
                 self.chunks = Chunks::None;
             }
-            return if pass { cmd.for_host() } else { Vec::new() };
+            return if pass {
+                cmd.for_host(&["m"])
+            } else {
+                Vec::new()
+            };
         }
         self.chunks = Chunks::None;
         match cmd.get("a").unwrap_or("t") {
@@ -148,7 +164,7 @@ impl PaneImages {
                 } else {
                     Chunks::None
                 };
-                cmd.for_host()
+                cmd.for_host(TRANSMIT_KEYS)
             }
             "p" => match cmd.id() {
                 Some(id)
@@ -156,7 +172,7 @@ impl PaneImages {
                         && cmd.get("U") == Some("1")
                         && cmd.get("I").is_none() =>
                 {
-                    cmd.for_host()
+                    cmd.for_host(PLACE_KEYS)
                 }
                 _ => Vec::new(),
             },
@@ -167,7 +183,7 @@ impl PaneImages {
                         if which == "I" {
                             self.ids.remove(&id);
                         }
-                        cmd.for_host()
+                        cmd.for_host(DELETE_KEYS)
                     }
                     _ => Vec::new(),
                 },
@@ -335,5 +351,53 @@ mod tests {
         }
         assert_eq!(pass(&mut p, "Gi=1000,a=t"), "");
         assert!(!pass(&mut p, "Gi=3,a=t").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod repeated_keys {
+    use super::*;
+
+    fn pass(p: &mut PaneImages, apc: &str) -> String {
+        String::from_utf8(p.command(apc.as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn a_key_given_twice_is_dropped_so_the_host_cannot_read_the_last_one() {
+        let mut p = PaneImages::default();
+        for bad in [
+            // reads a file on the host
+            "Gi=1,a=T,U=1,t=d,t=f;L3RtcC94",
+            // draws at the host's cursor
+            "Gi=1,a=T,U=1,f=24,s=1,v=1,U=0;AAAA",
+            // deletes every image on the host screen
+            "Gi=1,a=T,U=1,a=d,d=A;AAAA",
+            // acts on the image of another pane
+            "Gi=4,a=T,U=1,i=99;AAAA",
+            "Gi=4,a=p,U=1,i=99",
+        ] {
+            assert_eq!(pass(&mut p, bad), "", "{bad:?}");
+        }
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn only_the_keys_of_the_action_are_written_to_the_host() {
+        let mut p = PaneImages::default();
+        assert_eq!(
+            pass(
+                &mut p,
+                "Gi=1,a=T,U=1,f=24,s=1,v=1,x=5,y=6,X=1,S=9,O=2,H=3,w=1,d=A,q=1;AAAA"
+            ),
+            "\x1b_Gi=1,a=T,U=1,f=24,s=1,v=1,q=2;AAAA\x1b\\"
+        );
+        assert_eq!(
+            pass(&mut p, "Gi=1,a=p,U=1,c=2,r=2,x=5,H=3,d=A"),
+            "\x1b_Gi=1,a=p,U=1,c=2,r=2,q=2\x1b\\"
+        );
+        assert_eq!(
+            pass(&mut p, "Ga=d,d=I,i=1,x=5,y=5,z=4"),
+            "\x1b_Ga=d,d=I,i=1,q=2\x1b\\"
+        );
     }
 }
