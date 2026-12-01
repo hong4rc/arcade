@@ -25,13 +25,21 @@ const TRANSMIT_KEYS: &[&str] = &[
 const PLACE_KEYS: &[&str] = &["a", "i", "p", "U", "c", "r", "C", "z"];
 const DELETE_KEYS: &[&str] = &["a", "d", "i", "p"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+/// How many bytes of a transfer in pieces one pane may have waiting for its last piece.
+///
+/// The host terminal has a single unfinished transfer per screen, and takes every transfer
+/// command that comes while one is open as its next piece, so two panes sending pieces in turn
+/// would spoil each other's image. The pieces are kept here and written in one block when the
+/// last one comes; a pane that goes past this loses the whole transfer.
+pub const HELD_LIMIT: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Default)]
 enum Chunks {
     #[default]
     None,
-    /// The command that started a transfer was passed, so its next pieces are too.
-    Pass,
-    /// It was dropped, so its next pieces are too.
+    /// The commands of a transfer so far, written to the host when its last piece comes.
+    Hold(Vec<u8>),
+    /// The transfer was dropped, so its next pieces are too.
     Drop,
 }
 
@@ -141,8 +149,9 @@ impl PaneImages {
             self.chunks = Chunks::None;
             return Vec::new();
         };
-        let continuation =
-            self.chunks != Chunks::None && cmd.get("a").is_none() && cmd.get("i").is_none();
+        let continuation = !matches!(self.chunks, Chunks::None)
+            && cmd.get("a").is_none()
+            && cmd.get("i").is_none();
         if continuation {
             // A piece is only `m` and data: any other key makes the host drop the unfinished load
             // and read the piece as a new transfer, which could name a file.
@@ -155,15 +164,22 @@ impl PaneImages {
                 };
                 return Vec::new();
             }
-            let pass = self.chunks == Chunks::Pass;
-            if !cmd.more() {
-                self.chunks = Chunks::None;
-            }
-            return if pass {
-                cmd.for_host(&["m"])
-            } else {
-                Vec::new()
+            let Chunks::Hold(mut held) = std::mem::take(&mut self.chunks) else {
+                if cmd.more() {
+                    self.chunks = Chunks::Drop;
+                }
+                return Vec::new();
             };
+            held.extend(cmd.for_host(&["m"]));
+            if !cmd.more() {
+                return held;
+            }
+            self.chunks = if held.len() > HELD_LIMIT {
+                Chunks::Drop
+            } else {
+                Chunks::Hold(held)
+            };
+            return Vec::new();
         }
         self.chunks = Chunks::None;
         match cmd.get("a").unwrap_or("t") {
@@ -189,12 +205,12 @@ impl PaneImages {
                     return Vec::new();
                 }
                 self.ids.insert(id);
-                self.chunks = if cmd.more() {
-                    Chunks::Pass
-                } else {
-                    Chunks::None
-                };
-                cmd.for_host(TRANSMIT_KEYS)
+                let first = cmd.for_host(TRANSMIT_KEYS);
+                if cmd.more() {
+                    self.chunks = Chunks::Hold(first);
+                    return Vec::new();
+                }
+                first
             }
             "p" => match cmd.id() {
                 Some(id)
@@ -288,9 +304,12 @@ mod tests {
     #[test]
     fn a_transfer_in_pieces_goes_whole_or_not_at_all() {
         let mut p = PaneImages::default();
-        assert!(!pass(&mut p, "Gi=1,a=T,U=1,m=1;AAAA").is_empty());
-        assert_eq!(pass(&mut p, "Gm=1;BBBB"), "\x1b_Gm=1,q=2;BBBB\x1b\\");
-        assert_eq!(pass(&mut p, "Gm=0;CCCC"), "\x1b_Gm=0,q=2;CCCC\x1b\\");
+        assert_eq!(pass(&mut p, "Gi=1,a=T,U=1,m=1;AAAA"), "");
+        assert_eq!(pass(&mut p, "Gm=1;BBBB"), "");
+        assert_eq!(
+            pass(&mut p, "Gm=0;CCCC"),
+            "\x1b_Gi=1,a=T,U=1,m=1,q=2;AAAA\x1b\\\x1b_Gm=1,q=2;BBBB\x1b\\\x1b_Gm=0,q=2;CCCC\x1b\\"
+        );
         // Done: a piece with no command in front of it is nothing now? It is a command of its
         // own with the default action, and has no image number.
         assert_eq!(pass(&mut p, "Gm=0;DDDD"), "");
@@ -458,7 +477,7 @@ mod next_pieces {
             "GI=1,m=0;AAAA",
         ] {
             let mut p = PaneImages::default();
-            assert!(!pass(&mut p, "Gi=1,a=T,U=1,m=1;AAAA").is_empty());
+            assert_eq!(pass(&mut p, "Gi=1,a=T,U=1,m=1;AAAA"), "");
             assert_eq!(pass(&mut p, odd), "", "{odd:?}");
             assert_eq!(pass(&mut p, "Gm=0;CCCC"), "", "{odd:?}: the rest");
         }
@@ -525,5 +544,66 @@ mod owners {
         assert_eq!(pass_as(&mut b, 2, "Gi=5,a=T,U=1,m=1;AAAA"), "");
         assert_eq!(pass_as(&mut b, 2, "Gm=1;BBBB"), "");
         assert_eq!(pass_as(&mut b, 2, "Gm=0;CCCC"), "");
+    }
+}
+
+#[cfg(test)]
+mod held {
+    use super::*;
+
+    #[test]
+    fn two_panes_sending_pieces_in_turn_each_get_their_image_whole() {
+        let (mut a, mut b) = (PaneImages::default(), PaneImages::default());
+        for (pane, p, id) in [(1u64, &mut a, 1), (2, &mut b, 2)] {
+            assert_eq!(pass_as(p, pane, &format!("Gi={id},a=T,U=1,m=1;AAAA")), "");
+        }
+        assert_eq!(pass_as(&mut a, 1, "Gm=1;BBBB"), "");
+        assert_eq!(pass_as(&mut b, 2, "Gm=1;DDDD"), "");
+        let whole_a = pass_as(&mut a, 1, "Gm=0;CCCC");
+        let whole_b = pass_as(&mut b, 2, "Gm=0;EEEE");
+        assert_eq!(
+            whole_a,
+            "\x1b_Gi=1,a=T,U=1,m=1,q=2;AAAA\x1b\\\x1b_Gm=1,q=2;BBBB\x1b\\\x1b_Gm=0,q=2;CCCC\x1b\\"
+        );
+        assert_eq!(
+            whole_b,
+            "\x1b_Gi=2,a=T,U=1,m=1,q=2;AAAA\x1b\\\x1b_Gm=1,q=2;DDDD\x1b\\\x1b_Gm=0,q=2;EEEE\x1b\\"
+        );
+    }
+
+    #[test]
+    fn a_transfer_broken_by_another_command_is_never_written() {
+        let mut p = PaneImages::default();
+        assert_eq!(pass(&mut p, "Gi=1,a=T,U=1,m=1;AAAA"), "");
+        assert!(!pass(&mut p, "Gi=2,a=t").is_empty());
+        // What was held is gone: the late last piece is nothing.
+        assert_eq!(pass(&mut p, "Gm=0;CCCC"), "");
+    }
+
+    #[test]
+    fn a_pane_that_goes_past_the_limit_loses_the_whole_transfer() {
+        let mut p = PaneImages::default();
+        let piece = format!("Gm=1;{}", "A".repeat(60 * 1024));
+        assert_eq!(
+            pass(
+                &mut p,
+                &format!("Gi=1,a=T,U=1,m=1;{}", "A".repeat(60 * 1024))
+            ),
+            ""
+        );
+        for _ in 0..(HELD_LIMIT / (60 * 1024) + 2) {
+            assert_eq!(pass(&mut p, &piece), "");
+        }
+        assert_eq!(pass(&mut p, "Gm=0;CCCC"), "");
+        // The next transfer is fine.
+        assert!(!pass(&mut p, "Gi=2,a=t").is_empty());
+    }
+
+    #[test]
+    fn a_pane_that_closes_in_the_middle_leaves_nothing_held() {
+        let mut p = PaneImages::default();
+        pass(&mut p, "Gi=1,a=T,U=1,m=1;AAAA");
+        OWNERS.with(|o| p.take_all(1, &mut o.borrow_mut()));
+        assert_eq!(pass(&mut p, "Gm=0;CCCC"), "");
     }
 }
