@@ -126,6 +126,17 @@ impl PaneImages {
         let continuation =
             self.chunks != Chunks::None && cmd.get("a").is_none() && cmd.get("i").is_none();
         if continuation {
+            // A piece is only `m` and data: any other key makes the host drop the unfinished load
+            // and read the piece as a new transfer, which could name a file.
+            let plain = cmd.keys.iter().all(|(k, _)| matches!(*k, "m" | "q"));
+            if !plain {
+                self.chunks = if cmd.more() {
+                    Chunks::Drop
+                } else {
+                    Chunks::None
+                };
+                return Vec::new();
+            }
             let pass = self.chunks == Chunks::Pass;
             if !cmd.more() {
                 self.chunks = Chunks::None;
@@ -399,5 +410,38 @@ mod repeated_keys {
             pass(&mut p, "Ga=d,d=I,i=1,x=5,y=5,z=4"),
             "\x1b_Ga=d,d=I,i=1,q=2\x1b\\"
         );
+    }
+}
+
+#[cfg(test)]
+mod next_pieces {
+    use super::*;
+
+    fn pass(p: &mut PaneImages, apc: &str) -> String {
+        String::from_utf8(p.command(apc.as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn a_next_piece_with_any_key_but_m_ends_the_transfer() {
+        for odd in [
+            "Gt=f,m=0;L3RtcC94",
+            "GS=9,m=0;AAAA",
+            "GO=1,m=0;AAAA",
+            "GI=1,m=0;AAAA",
+        ] {
+            let mut p = PaneImages::default();
+            assert!(!pass(&mut p, "Gi=1,a=T,U=1,m=1;AAAA").is_empty());
+            assert_eq!(pass(&mut p, odd), "", "{odd:?}");
+            assert_eq!(pass(&mut p, "Gm=0;CCCC"), "", "{odd:?}: the rest");
+        }
+    }
+
+    #[test]
+    fn a_next_piece_with_a_foreign_key_and_more_to_come_drops_the_rest_too() {
+        let mut p = PaneImages::default();
+        pass(&mut p, "Gi=1,a=T,U=1,m=1;AAAA");
+        assert_eq!(pass(&mut p, "Gt=f,m=1;L3RtcC94"), "");
+        assert_eq!(pass(&mut p, "Gm=1;BBBB"), "");
+        assert_eq!(pass(&mut p, "Gm=0;CCCC"), "");
     }
 }
