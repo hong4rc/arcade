@@ -176,6 +176,26 @@ impl Server {
         self.ctx_of_pane(self.resolve_target(target)?)
     }
 
+    /// As `pane_target`, for a command that works on the layout of the window: the pane of a
+    /// popup is not in it, so a focus or a size given to it would leave the window with a pane
+    /// that is gone when the popup closes.
+    fn layout_target(&self, f: &std::collections::HashMap<&str, &str>) -> Result<Ctx, String> {
+        let ctx = self.pane_target(f)?;
+        let in_layout = self
+            .sessions
+            .get(&ctx.session)
+            .and_then(|s| s.window(ctx.window))
+            .is_some_and(|w| w.layout.contains(ctx.pane));
+        if in_layout {
+            Ok(ctx)
+        } else {
+            Err(format!(
+                "pane {} is a popup: it is not in the layout of the window",
+                ctx.pane
+            ))
+        }
+    }
+
     /// What a format says about a pane: the session and window it is in, its title, the program
     /// in the foreground, its directory (the whole path), its number and its size. A field with
     /// nothing to say is empty, and the text around it stays.
@@ -299,7 +319,7 @@ impl Server {
                 self.expand_format(pane, format)
             }
             "script.split-window" => {
-                let ctx = self.pane_target(&f)?;
+                let ctx = self.layout_target(&f)?;
                 let axis = match f.get("axis").copied() {
                     Some("h") => Axis::LeftRight,
                     _ => Axis::TopBottom,
@@ -309,7 +329,7 @@ impl Server {
                 self.expand_format(pane, format)
             }
             "script.select-pane" => {
-                let ctx = self.pane_target(&f)?;
+                let ctx = self.layout_target(&f)?;
                 self.unzoom(ctx);
                 self.set_focus(ctx, ctx.pane);
                 Ok(String::new())
@@ -371,7 +391,7 @@ impl Server {
                 Ok(String::new())
             }
             "script.resize-pane" => {
-                let ctx = self.pane_target(&f)?;
+                let ctx = self.layout_target(&f)?;
                 if f.contains_key("zoom") {
                     return self.execute_in(ctx, Command::PaneZoom);
                 }

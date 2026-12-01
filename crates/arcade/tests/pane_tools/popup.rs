@@ -210,3 +210,30 @@ fn bad_sizes_and_directories_are_refused_and_leave_no_popup() {
     assert!(message.contains("no such directory"), "{message}");
     assert_eq!(panes(&daemon).len(), 1);
 }
+
+#[test]
+fn a_command_that_works_on_the_layout_refuses_the_pane_of_a_popup() {
+    let daemon = TestDaemon::start();
+    let (_client, base) = session_running(&daemon, "s", "sleep 600");
+    let id = popup(&daemon, base, &["sleep", "600"]);
+    for args in [
+        vec!["select-pane", "-t", &id],
+        vec!["resize-pane", "-t", &id, "-x", "20"],
+        vec!["split-window", "-t", &id, "sleep", "600"],
+    ] {
+        let message = fails(&daemon, &args);
+        assert!(message.contains("is a popup"), "{args:?}: {message}");
+    }
+    // The focus of the window never left the pane under the popup, so it is there when the
+    // popup closes.
+    let rows = panes(&daemon);
+    assert!(rows.iter().find(|p| p.id == base).unwrap().focus);
+    assert!(!rows.iter().find(|p| p.id.to_string() == id).unwrap().focus);
+    ok(
+        &daemon,
+        &["send-keys", "-t", &base.to_string(), "-l", "still-here"],
+    );
+    capture_until(&daemon, &base.to_string(), &[], |t| {
+        t.contains("still-here")
+    });
+}
