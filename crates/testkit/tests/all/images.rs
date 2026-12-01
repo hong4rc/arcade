@@ -258,3 +258,40 @@ fn a_client_that_does_not_read_is_not_sent_images_without_end() {
     );
     assert!(received > 0);
 }
+
+#[test]
+fn a_client_that_moves_to_another_session_has_its_images_taken_back() {
+    let daemon = daemon(true);
+    let mut beta = daemon
+        .attach(AttachOptions::new().size(100, 30).named("beta"))
+        .unwrap();
+    beta.wait_for_prompt().unwrap();
+    beta.detach();
+    assert!(beta.wait_closed(WAIT));
+    let mut client = start(&daemon);
+    client.type_line(&draw(5, 2));
+    assert!(client.wait_until(WAIT, |c| c.host_images.len() == 1));
+    assert!(daemon.command("session.switch", &["beta"]).unwrap().0);
+    assert!(client.wait_until(WAIT, |c| c.host_images.len() == 2));
+    assert_eq!(client.host_images, vec![command(5), delete(5)]);
+    settle(&mut client);
+    assert_eq!(client.host_images.len(), 2, "taken back once");
+}
+
+#[test]
+fn a_client_that_is_replaced_has_its_images_taken_back_and_the_new_one_gets_no_delete() {
+    let daemon = daemon(true);
+    let mut first = start(&daemon);
+    first.type_line(&draw(5, 2));
+    assert!(first.wait_until(WAIT, |c| c.host_images.len() == 1));
+    let mut second = daemon
+        .attach(AttachOptions::new().size(100, 30).existing(Some("img")))
+        .unwrap();
+    second.wait_for_prompt().unwrap();
+    assert!(first.wait_until(WAIT, |c| c.host_images.len() == 2));
+    assert_eq!(first.host_images, vec![command(5), delete(5)]);
+    // Closing the pane now writes nothing to the client that never had the image.
+    second.type_line("exit");
+    settle(&mut second);
+    assert!(second.host_images.is_empty(), "{:?}", second.host_images);
+}

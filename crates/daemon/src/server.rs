@@ -1582,6 +1582,7 @@ impl Server {
                 self.targets.remove(&(id as usize));
                 self.forget_client_waits(id);
                 self.forget_client_upgrade(id);
+                self.release_client_images(id);
                 for pane in self.panes.values_mut() {
                     pane.sends.retain(|send| send.client != id);
                 }
@@ -1998,6 +1999,7 @@ impl Server {
             return;
         };
         self.close_session_popups(session_id);
+        self.release_client_images(client_id);
         self.send_output(client_id, crate::render::MOUSE_OFF);
         // The bar of a progress report must not stay behind in the terminal.
         if bar_shown {
@@ -2309,6 +2311,21 @@ impl Server {
             pane.images.client = Some(client);
         }
         self.send_output(client, bytes);
+    }
+
+    /// Take back from a client's terminal every image panes put there: the client leaves, or
+    /// moves to another session, and the panes the images belong to are not the ones it shows.
+    pub(super) fn release_client_images(&mut self, client: u64) {
+        let mut bytes = Vec::new();
+        for (id, pane) in self.panes.iter_mut() {
+            if pane.images.client == Some(client) {
+                pane.images.client = None;
+                bytes.extend(pane.images.take_all(*id, &mut self.image_owners));
+            }
+        }
+        if !bytes.is_empty() {
+            self.send_output(client, &bytes);
+        }
     }
 
     /// Take back from the host terminal the images a pane put there.

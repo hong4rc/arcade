@@ -1210,6 +1210,7 @@ impl Server {
         source.picker = None;
         source.tree = None;
         self.close_session_popups(from);
+        self.release_client_images(client);
         self.bind_client(client, target, cols, rows);
         Ok(String::new())
     }
