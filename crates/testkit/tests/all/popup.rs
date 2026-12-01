@@ -192,3 +192,35 @@ fn the_mouse_belongs_to_the_popup_a_click_outside_changes_nothing() {
         .collect();
     assert_eq!(now, [focus]);
 }
+
+/// A paste far larger than the daemon will hold goes to the popup that takes the keys, and the
+/// daemon stops reading the client while the program of the popup catches up, as it does for a
+/// pane: the pane under the popup is not the one that decides.
+#[test]
+fn a_large_paste_into_a_popup_arrives_complete() {
+    const SIZE: usize = 3 * 1024 * 1024;
+    let daemon = TestDaemon::start();
+    let mut client = client_with_shell(&daemon);
+    let out = daemon.dir().join("popup-paste.bin");
+    let script = format!(
+        "stty raw -echo; printf 'armed\\r\\n'; sleep 2; head -c {SIZE} > {}; echo stored-$(wc -c < {} | tr -d ' '); sleep 60",
+        out.display(),
+        out.display()
+    );
+    open(&daemon, &mut client, &[], &["sh", "-c", &script]);
+    client.wait_for_text("armed").unwrap();
+    let mut line = "abc XYZ 0123 é€ 日本 \u{1f600}".to_string();
+    while line.len() < 62 {
+        line.push('.');
+    }
+    line.push_str("\r\n");
+    let data: Vec<u8> = line.as_bytes().iter().copied().cycle().take(SIZE).collect();
+    for chunk in data.chunks(16 * 1024) {
+        client.send(chunk);
+    }
+    client.wait_for_text(&format!("stored-{SIZE}")).unwrap();
+    assert!(
+        std::fs::read(&out).unwrap() == data,
+        "the pasted bytes arrived changed"
+    );
+}
