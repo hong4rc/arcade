@@ -767,6 +767,8 @@ struct Server {
     /// Key bytes written to a pane that no key stands for, for `arcade keys stray`: how many,
     /// and the latest few (the host bytes of that one key and what was written).
     stray_keys: (u64, std::collections::VecDeque<String>),
+    /// Which pane has each image number at the host terminal, which is one space for all panes.
+    image_owners: crate::images::Owners,
     /// Why the window shown changes, as the key, the bar or the command that changed it said. It
     /// is set while that is handled (see `with_cause`).
     cause: Option<String>,
@@ -862,6 +864,7 @@ fn new_server(config: &DaemonConfig, mut listener: UnixListener) -> io::Result<S
         notices: crate::notify::Store::default(),
         notice_log: notices::new_log(),
         stray_keys: (0, std::collections::VecDeque::new()),
+        image_owners: crate::images::Owners::default(),
         cause: None,
         stopping: None,
         helper_commands,
@@ -2209,7 +2212,11 @@ impl Server {
                         progress_changed = true;
                     }
                     TermEvent::Graphics(command) => {
-                        images_out.extend_from_slice(&pane.images.command(&command));
+                        images_out.extend_from_slice(&pane.images.command(
+                            pane_id,
+                            &mut self.image_owners,
+                            &command,
+                        ));
                     }
                     TermEvent::Bell => signals.push(crate::notify::Signal::new(
                         crate::notify::Class::Info,
@@ -2290,12 +2297,13 @@ impl Server {
         let Some((session_id, _)) = self.locate_pane(pane_id) else {
             return;
         };
+        let Some(client) = self.sessions.get(&session_id).and_then(|s| s.client) else {
+            return;
+        };
         if let Some(pane) = self.panes.get_mut(&pane_id) {
-            pane.images.session = Some(session_id);
+            pane.images.client = Some(client);
         }
-        if let Some(client) = self.sessions.get(&session_id).and_then(|s| s.client) {
-            self.send_output(client, bytes);
-        }
+        self.send_output(client, bytes);
     }
 
     /// Take back from the host terminal the images a pane put there.
@@ -2303,14 +2311,11 @@ impl Server {
         let Some(pane) = self.panes.get_mut(&pane_id) else {
             return;
         };
-        let session = pane.images.session;
-        let bytes = pane.images.take_all();
+        let client = pane.images.client.take();
+        let bytes = pane.images.take_all(pane_id, &mut self.image_owners);
         if bytes.is_empty() {
             return;
         }
-        let client = session
-            .and_then(|s| self.sessions.get(&s))
-            .and_then(|s| s.client);
         if let Some(client) = client {
             self.send_output(client, &bytes);
         }

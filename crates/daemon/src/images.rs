@@ -12,7 +12,7 @@
 //! the control part are letters, digits and `-`, the data is base64, and `q=2` is always added
 //! so the host never answers (its answer would arrive as keys typed into some pane).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// How many different images one pane may have at the host at a time.
 pub const IMAGES_PER_PANE: usize = 64;
@@ -35,13 +35,31 @@ enum Chunks {
     Drop,
 }
 
+/// The image numbers are one space for the whole host terminal, whatever pane sends them: which
+/// pane has each one.
+#[derive(Debug, Default)]
+pub struct Owners(HashMap<u32, u64>);
+
+impl Owners {
+    /// Whether `pane` has the number now: it is free, or it already had it.
+    fn claim(&mut self, id: u32, pane: u64) -> bool {
+        *self.0.entry(id).or_insert(pane) == pane
+    }
+
+    fn release(&mut self, id: u32, pane: u64) {
+        if self.0.get(&id) == Some(&pane) {
+            self.0.remove(&id);
+        }
+    }
+}
+
 /// What a pane has put at the host: the image numbers it sent that are still there.
 #[derive(Debug, Default)]
 pub struct PaneImages {
     ids: BTreeSet<u32>,
     chunks: Chunks,
-    /// The session whose client was sent them, to take them back when the pane closes.
-    pub session: Option<u64>,
+    /// The client whose terminal was sent them, to take them back from it.
+    pub client: Option<u64>,
 }
 
 fn host_command(control: &str, payload: &str) -> Vec<u8> {
@@ -117,7 +135,7 @@ impl<'a> Command<'a> {
 impl PaneImages {
     /// Take one command of the program (`G...`, without `ESC _` and the terminator). What comes
     /// back is what to write to the host terminal: nothing when the command is not passed on.
-    pub fn command(&mut self, apc: &[u8]) -> Vec<u8> {
+    pub fn command(&mut self, pane: u64, owners: &mut Owners, apc: &[u8]) -> Vec<u8> {
         let Some(cmd) = Command::parse(apc) else {
             // Not a command we can vouch for; what it was in the middle of is lost with it.
             self.chunks = Chunks::None;
@@ -161,7 +179,8 @@ impl PaneImages {
                     };
                     return Vec::new();
                 };
-                if self.ids.len() >= IMAGES_PER_PANE && !self.ids.contains(&id) {
+                let full = self.ids.len() >= IMAGES_PER_PANE && !self.ids.contains(&id);
+                if full || !owners.claim(id, pane) {
                     self.chunks = if cmd.more() {
                         Chunks::Drop
                     } else {
@@ -188,11 +207,12 @@ impl PaneImages {
                 _ => Vec::new(),
             },
             "d" => match cmd.get("d").unwrap_or("a") {
-                "a" | "A" => self.take_all(),
+                "a" | "A" => self.take_all(pane, owners),
                 which @ ("i" | "I") => match cmd.id() {
                     Some(id) if self.ids.contains(&id) => {
                         if which == "I" {
                             self.ids.remove(&id);
+                            owners.release(id, pane);
                         }
                         cmd.for_host(DELETE_KEYS)
                     }
@@ -205,11 +225,14 @@ impl PaneImages {
     }
 
     /// Deletions for every image this pane has at the host, and forget them.
-    pub fn take_all(&mut self) -> Vec<u8> {
+    pub fn take_all(&mut self, pane: u64, owners: &mut Owners) -> Vec<u8> {
         self.chunks = Chunks::None;
         std::mem::take(&mut self.ids)
             .into_iter()
-            .flat_map(delete_one)
+            .flat_map(|id| {
+                owners.release(id, pane);
+                delete_one(id)
+            })
             .collect()
     }
 
@@ -220,12 +243,25 @@ impl PaneImages {
 }
 
 #[cfg(test)]
+thread_local! {
+    static OWNERS: std::cell::RefCell<Owners> = std::cell::RefCell::new(Owners::default());
+}
+
+/// The command of pane 1, with the table of owners of this test.
+#[cfg(test)]
+fn pass(p: &mut PaneImages, apc: &str) -> String {
+    pass_as(p, 1, apc)
+}
+
+#[cfg(test)]
+fn pass_as(p: &mut PaneImages, pane: u64, apc: &str) -> String {
+    OWNERS
+        .with(|o| String::from_utf8(p.command(pane, &mut o.borrow_mut(), apc.as_bytes())).unwrap())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn pass(p: &mut PaneImages, apc: &str) -> String {
-        String::from_utf8(p.command(apc.as_bytes())).unwrap()
-    }
 
     #[test]
     fn a_virtual_image_is_passed_with_the_host_told_not_to_answer() {
@@ -369,10 +405,6 @@ mod tests {
 mod repeated_keys {
     use super::*;
 
-    fn pass(p: &mut PaneImages, apc: &str) -> String {
-        String::from_utf8(p.command(apc.as_bytes())).unwrap()
-    }
-
     #[test]
     fn a_key_given_twice_is_dropped_so_the_host_cannot_read_the_last_one() {
         let mut p = PaneImages::default();
@@ -417,10 +449,6 @@ mod repeated_keys {
 mod next_pieces {
     use super::*;
 
-    fn pass(p: &mut PaneImages, apc: &str) -> String {
-        String::from_utf8(p.command(apc.as_bytes())).unwrap()
-    }
-
     #[test]
     fn a_next_piece_with_any_key_but_m_ends_the_transfer() {
         for odd in [
@@ -443,5 +471,59 @@ mod next_pieces {
         assert_eq!(pass(&mut p, "Gt=f,m=1;L3RtcC94"), "");
         assert_eq!(pass(&mut p, "Gm=1;BBBB"), "");
         assert_eq!(pass(&mut p, "Gm=0;CCCC"), "");
+    }
+}
+
+#[cfg(test)]
+mod owners {
+    use super::*;
+
+    #[test]
+    fn an_image_number_another_pane_has_is_refused() {
+        let (mut a, mut b) = (PaneImages::default(), PaneImages::default());
+        assert!(!pass_as(&mut a, 1, "Gi=5,a=T,U=1,f=24,s=1,v=1;AAAA").is_empty());
+        // Sending it again, placing it, deleting it: all refused for the other pane.
+        assert_eq!(pass_as(&mut b, 2, "Gi=5,a=T,U=1,f=24,s=1,v=1;BBBB"), "");
+        assert_eq!(pass_as(&mut b, 2, "Gi=5,a=p,U=1,c=1,r=1"), "");
+        assert_eq!(pass_as(&mut b, 2, "Ga=d,d=I,i=5"), "");
+        assert_eq!(pass_as(&mut b, 2, "Ga=d,d=A"), "");
+        assert!(b.is_empty());
+        // The owner still has it and gets it back when the pane ends.
+        assert!(!a.is_empty());
+        assert_eq!(
+            OWNERS.with(|o| String::from_utf8(a.take_all(1, &mut o.borrow_mut())).unwrap()),
+            "\x1b_Ga=d,d=I,i=5,q=2\x1b\\"
+        );
+    }
+
+    #[test]
+    fn closing_a_pane_takes_back_only_its_own_images_and_frees_the_numbers() {
+        let (mut a, mut b) = (PaneImages::default(), PaneImages::default());
+        pass_as(&mut a, 1, "Gi=5,a=t");
+        pass_as(&mut b, 2, "Gi=6,a=t");
+        assert_eq!(
+            OWNERS.with(|o| String::from_utf8(b.take_all(2, &mut o.borrow_mut())).unwrap()),
+            "\x1b_Ga=d,d=I,i=6,q=2\x1b\\"
+        );
+        assert!(!pass_as(&mut b, 2, "Gi=7,a=t").is_empty());
+        // Number 6 is free: pane 1 may use it now.
+        assert!(!pass_as(&mut a, 1, "Gi=6,a=t").is_empty());
+    }
+
+    #[test]
+    fn a_number_deleted_by_its_owner_is_free_for_others() {
+        let (mut a, mut b) = (PaneImages::default(), PaneImages::default());
+        pass_as(&mut a, 1, "Gi=5,a=t");
+        assert!(!pass_as(&mut a, 1, "Ga=d,d=I,i=5").is_empty());
+        assert!(!pass_as(&mut b, 2, "Gi=5,a=t").is_empty());
+    }
+
+    #[test]
+    fn a_refused_transfer_in_pieces_is_refused_whole() {
+        let (mut a, mut b) = (PaneImages::default(), PaneImages::default());
+        pass_as(&mut a, 1, "Gi=5,a=t");
+        assert_eq!(pass_as(&mut b, 2, "Gi=5,a=T,U=1,m=1;AAAA"), "");
+        assert_eq!(pass_as(&mut b, 2, "Gm=1;BBBB"), "");
+        assert_eq!(pass_as(&mut b, 2, "Gm=0;CCCC"), "");
     }
 }
