@@ -65,6 +65,21 @@ pub(super) struct Warming {
     done: Arc<AtomicBool>,
 }
 
+impl Warming {
+    /// Kill the run, unless the thread that waits for it has already taken it in: its process
+    /// group number may be somebody else's by then.
+    fn stop(&self) -> bool {
+        if self.done.load(Ordering::Acquire) {
+            return false;
+        }
+        // SAFETY: the process group of the run, which the thread of the run waits for.
+        unsafe {
+            libc::kill(-(self.pid as i32), libc::SIGKILL);
+        }
+        true
+    }
+}
+
 /// What the program started by an upgrade is told.
 #[derive(Clone, Debug)]
 pub struct Resume {
@@ -978,10 +993,7 @@ impl Server {
         if self.warming.as_ref().is_some_and(|w| w.client == client)
             && let Some(warming) = self.warming.take()
         {
-            // SAFETY: the process group of the run, which the thread of the run waits for.
-            unsafe {
-                libc::kill(-(warming.pid as i32), libc::SIGKILL);
-            }
+            warming.stop();
             self.log
                 .line("upgrade given up: the client that asked for it is gone");
         }
@@ -1566,4 +1578,44 @@ pub fn resume(config: DaemonConfig, resume: Resume) -> io::Result<()> {
         "daemon replaced its program"
     };
     serve(server, &config, started)
+}
+
+#[cfg(test)]
+mod warming_tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    fn sleeper() -> std::process::Child {
+        Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
+    fn warming(pid: u32, done: bool) -> Warming {
+        Warming {
+            client: 1,
+            args: Vec::new(),
+            pid,
+            done: Arc::new(AtomicBool::new(done)),
+        }
+    }
+
+    #[test]
+    fn a_run_that_is_still_going_is_killed() {
+        let mut child = sleeper();
+        assert!(warming(child.id(), false).stop());
+        assert!(!child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_run_the_waiting_thread_took_in_is_not_signalled() {
+        let mut child = sleeper();
+        assert!(!warming(child.id(), true).stop());
+        assert!(child.try_wait().unwrap().is_none(), "the group was killed");
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
 }
