@@ -23,7 +23,7 @@ use libghostty_vt::point::{Coordinate, Point, Space};
 use libghostty_vt::render::{CellIterator, CursorVisualStyle, Dirty, RenderState, RowIterator};
 use libghostty_vt::screen::{CellContentTag, CellSemanticContent, CellWide, RowSemanticPrompt};
 use libghostty_vt::style::{Style as GStyle, StyleColor, Underline as GUnderline};
-use libghostty_vt::terminal::CompressionMode;
+use libghostty_vt::terminal::{Boundary, CompressionMode, StringEnd};
 use libghostty_vt::{Terminal, key::KittyKeyFlags};
 
 mod keys;
@@ -95,7 +95,14 @@ pub enum Event {
     Progress(Progress),
     /// Bytes the terminal sends back to the program (answers to its queries).
     Reply(Vec<u8>),
+    /// A kitty graphics command the program wrote (the bytes between `ESC _` and the string
+    /// terminator, starting with `G`). Only reported after [`Term::set_graphics`].
+    Graphics(Vec<u8>),
 }
+
+/// The longest kitty graphics command that is passed on; the protocol sends data in pieces of at
+/// most 4096 bytes, so a longer one is not a program that speaks it.
+pub const GRAPHICS_COMMAND_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Color {
@@ -311,6 +318,31 @@ pub struct Term {
     progress_scan: progress::ProgressScan,
     /// Where a title push or pop could start: `ESC [ 2`, with a 2 or a 3 after it.
     start: memchr::memmem::Finder<'static>,
+    /// Whether kitty graphics commands are reported (see [`Term::set_graphics`]).
+    graphics: bool,
+    /// The content of the APC string being read, while one is open and graphics are reported.
+    apc: Option<Apc>,
+}
+
+/// An APC string that is open: what it holds so far, or that it grew past the limit.
+#[derive(Default)]
+struct Apc {
+    bytes: Vec<u8>,
+    too_long: bool,
+}
+
+impl Apc {
+    fn push(&mut self, more: &[u8]) {
+        if self.too_long {
+            return;
+        }
+        if self.bytes.len() + more.len() > GRAPHICS_COMMAND_LIMIT {
+            self.too_long = true;
+            self.bytes = Vec::new();
+        } else {
+            self.bytes.extend_from_slice(more);
+        }
+    }
 }
 
 /// Looks for `CSI 22 t` and `CSI 23 t` (also with a second parameter of 0 or 2, the ones that
@@ -470,6 +502,8 @@ impl Term {
             title_scan: TitleScan::default(),
             progress_scan: progress::ProgressScan::new(),
             start: memchr::memmem::Finder::new(b"\x1b[2").into_owned(),
+            graphics: false,
+            apc: None,
         })
     }
 
@@ -531,7 +565,7 @@ impl Term {
                 }
             }
             if let Some(push) = self.title_scan.byte(bytes[at]) {
-                self.term.vt_write(&bytes[start..=at]);
+                self.write(&bytes[start..=at]);
                 start = at + 1;
                 let event = if push {
                     Event::TitlePush
@@ -542,13 +576,65 @@ impl Term {
             }
             at += 1;
         }
-        self.term.vt_write(&bytes[start..]);
+        self.write(&bytes[start..]);
         // Not at ground means the bytes ended inside a sequence (or inside a multi-byte
         // character). Remember when, so a sequence that never ends can be cancelled.
         if self.term.is_vt_ground().unwrap_or(true) {
             self.stuck_deadline = None;
         } else {
             self.stuck_deadline = Some(Instant::now() + self.string_timeout);
+        }
+    }
+
+    /// Report the kitty graphics commands the program writes as [`Event::Graphics`] (off at the
+    /// start). The library stores no images; the host passes the commands on, or drops them.
+    pub fn set_graphics(&mut self, on: bool) {
+        self.graphics = on;
+        if !on {
+            self.apc = None;
+        }
+    }
+
+    /// Write bytes to the library. With graphics reported, the write is cut at the start and end
+    /// of each APC string, which is how its content is found with the same parse that updates
+    /// the screen; without, it is one call.
+    fn write(&mut self, data: &[u8]) {
+        if !self.graphics {
+            self.term.vt_write(data);
+            return;
+        }
+        let want = Boundary::APC_START | Boundary::APC_END;
+        let mut off = 0;
+        // Where the content of the open string begins in `data`.
+        let mut from = 0;
+        while off < data.len() {
+            let stop = match self.term.vt_write_until(&data[off..], want) {
+                Ok(Some(stop)) if stop.consumed > 0 => stop,
+                Ok(None) => break,
+                _ => {
+                    self.term.vt_write(&data[off..]);
+                    self.apc = None;
+                    return;
+                }
+            };
+            off += stop.consumed;
+            if stop.reached.contains(Boundary::APC_END)
+                && let Some(mut apc) = self.apc.take()
+            {
+                apc.push(&data[from.min(off - 1)..off - 1]);
+                let ended_whole = matches!(stop.end, Some(StringEnd::StEsc | StringEnd::StC1));
+                if ended_whole && !apc.too_long && apc.bytes.first() == Some(&b'G') {
+                    self.events.borrow_mut().push(Event::Graphics(apc.bytes));
+                }
+            }
+            if stop.reached.contains(Boundary::APC_START) && matches!(stop.byte, Some(b'_' | 0x9f))
+            {
+                self.apc = Some(Apc::default());
+                from = off;
+            }
+        }
+        if let Some(apc) = self.apc.as_mut() {
+            apc.push(&data[from.min(data.len())..]);
         }
     }
 
@@ -565,6 +651,7 @@ impl Term {
         match self.stuck_deadline {
             Some(deadline) if now >= deadline => {
                 self.term.vt_write(&[0x18]);
+                self.apc = None;
                 self.stuck_deadline = None;
                 true
             }
