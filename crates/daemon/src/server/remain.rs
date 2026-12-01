@@ -72,9 +72,9 @@ impl Server {
         if had_pipe {
             self.pipe_changed(pane_id, "stopped");
         }
-        for send in sends {
+        for client in sends.into_iter().filter_map(|send| send.client) {
             self.finish_command(
-                send.client,
+                client,
                 false,
                 "the program of the pane ended before everything was sent".to_string(),
             );

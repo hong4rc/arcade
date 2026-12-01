@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use arcade_testkit::TestDaemon;
 
@@ -207,4 +208,70 @@ fn paste_buffer_says_when_there_is_no_buffer_no_pane_or_no_program_to_type_into(
         fails(&daemon, &["paste-buffer", "-b", "ghost", "-t", &id])
             .contains("no buffer called ghost")
     );
+}
+
+/// A buffer larger than the pane's input queue reaches a slow reader whole: it is given at the
+/// pace the program reads, as `send-keys` is.
+#[test]
+fn a_buffer_of_two_megabytes_pasted_to_a_slow_reader_arrives_whole() {
+    let daemon = TestDaemon::start();
+    let out_file = daemon.dir().join("pasted");
+    let script = format!(
+        "stty raw -echo; sleep 1; head -c 2097152 > {}; echo finished; sleep 60",
+        out_file.display()
+    );
+    let (_c, pane) = session_running(&daemon, "paste", &script);
+    let payload: String = (0..2 * 1024 * 1024 / 8)
+        .map(|n| format!("{:07}\n", n % 10_000_000))
+        .collect();
+    let o = stdin_of(
+        &daemon,
+        &["set-buffer", "--stdin", "-b", "big"],
+        payload.as_bytes(),
+    );
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let id = pane.to_string();
+    let o = run(
+        &daemon,
+        None,
+        &["paste-buffer", "-r", "-b", "big", "-t", &id],
+    );
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    capture_until(&daemon, &id, &[], |t| t.contains("finished"));
+    let got = std::fs::read(&out_file).unwrap();
+    assert_eq!(got.len(), payload.len());
+    assert!(got == payload.as_bytes(), "bytes changed or lost");
+}
+
+/// A buffer pasted into the pane the person is looking at, whose program does not read, must not
+/// stop the person's own keyboard.
+#[test]
+fn a_large_paste_does_not_stop_the_keyboard_of_the_person_looking_at_the_pane() {
+    let daemon = TestDaemon::start();
+    let (mut client, pane) = session_running(&daemon, "frz", "stty raw -echo; sleep 30");
+    let payload = "x".repeat(600 * 1024);
+    let o = stdin_of(
+        &daemon,
+        &["set-buffer", "--stdin", "-b", "big"],
+        payload.as_bytes(),
+    );
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let o = run(
+        &daemon,
+        None,
+        &["paste-buffer", "-r", "-b", "big", "-t", &pane.to_string()],
+    );
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    client.send(b"\x1b[109;5u");
+    client.send(b"|");
+    let started = Instant::now();
+    let mut count = 0;
+    while started.elapsed() < Duration::from_secs(4) {
+        count = panes(&daemon).len();
+        if count == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(count, 2, "the person's keys were not read after the paste");
 }

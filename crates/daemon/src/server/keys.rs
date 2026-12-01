@@ -874,7 +874,7 @@ impl Server {
             return;
         }
         if let Some(pane) = self.input_pane_of(session_id) {
-            self.send_paste_to_pane(pane, text);
+            let _ = self.send_paste_to_pane(pane, text);
         }
     }
 
@@ -935,19 +935,30 @@ impl Server {
     }
 
     /// Give pasted text to a pane, between the paste markers when its program asked for them.
-    pub(super) fn send_paste_to_pane(&mut self, pane_id: u64, text: &[u8]) {
-        self.typed_into(pane_id);
+    pub(super) fn send_paste_to_pane(&mut self, pane_id: u64, text: &[u8]) -> Result<(), String> {
         let bracketed = self
             .panes
             .get(&pane_id)
             .is_some_and(|p| p.term.mode(arcade_term::Mode::BracketedPaste) == Some(true));
+        let mut bytes = Vec::with_capacity(text.len() + 12);
         if bracketed {
-            self.write_to_pane(pane_id, b"\x1b[200~");
+            bytes.extend_from_slice(b"\x1b[200~");
         }
-        self.write_to_pane(pane_id, text);
+        bytes.extend_from_slice(text);
         if bracketed {
-            self.write_to_pane(pane_id, b"\x1b[201~");
+            bytes.extend_from_slice(b"\x1b[201~");
         }
+        self.write_text_to_pane(pane_id, bytes)
+    }
+
+    /// Type bytes into a pane at the pace its program reads them.
+    pub(super) fn write_text_to_pane(
+        &mut self,
+        pane_id: u64,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        self.typed_into(pane_id);
+        self.write_paced(pane_id, None, bytes).map(|_| ())
     }
 }
 

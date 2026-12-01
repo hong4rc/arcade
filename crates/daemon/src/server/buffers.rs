@@ -97,11 +97,10 @@ impl Server {
             ));
         }
         if bracketed {
-            self.send_paste_to_pane(pane_id, text.as_bytes());
+            self.send_paste_to_pane(pane_id, text.as_bytes())?;
         } else {
             let typed = if raw { text } else { text.replace('\n', "\r") };
-            self.typed_into(pane_id);
-            self.write_to_pane(pane_id, typed.as_bytes());
+            self.write_text_to_pane(pane_id, typed.into_bytes())?;
         }
         Ok(String::new())
     }

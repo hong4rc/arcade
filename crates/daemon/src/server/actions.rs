@@ -803,7 +803,7 @@ impl Server {
             .buffer()
             .map(str::to_string)
             .ok_or_else(|| "nothing has been copied yet".to_string())?;
-        self.send_paste_to_pane(pane_id, text.as_bytes());
+        self.send_paste_to_pane(pane_id, text.as_bytes())?;
         Ok(String::new())
     }
 

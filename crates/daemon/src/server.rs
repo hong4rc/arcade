@@ -1584,7 +1584,7 @@ impl Server {
                 self.forget_client_upgrade(id);
                 self.release_client_images(id);
                 for pane in self.panes.values_mut() {
-                    pane.sends.retain(|send| send.client != id);
+                    pane.sends.retain(|send| send.client != Some(id));
                 }
                 // A client that disappears only detaches; the session carries on.
                 let mut idle_panes = Vec::new();
@@ -2589,9 +2589,9 @@ impl Server {
         self.end_pane_waits(pane_id, exit_code);
         self.take_back_images(pane_id);
         if let Some(pane) = self.panes.remove(&pane_id) {
-            for send in pane.sends {
+            for client in pane.sends.into_iter().filter_map(|send| send.client) {
                 self.finish_command(
-                    send.client,
+                    client,
                     false,
                     "the pane closed before everything was sent".to_string(),
                 );

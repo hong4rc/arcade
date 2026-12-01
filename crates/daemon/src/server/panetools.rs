@@ -7,10 +7,11 @@ use super::*;
 use crate::screentext::{self, Options};
 use crate::sendkeys::{self, Mode, Request};
 
-/// What `arcade send-keys` sent that waits for the pane's program to read what is ahead of it:
-/// the connection to answer, the bytes, and how many of them have gone into the pane's input.
+/// What `arcade send-keys` or a paste sent that waits for the pane's program to read what is
+/// ahead of it: the connection to answer (a paste from the keyboard has none), the bytes, and how
+/// many of them have gone into the pane's input.
 pub(super) struct PendingSend {
-    pub client: u64,
+    pub client: Option<u64>,
     data: Vec<u8>,
     sent: usize,
 }
@@ -321,12 +322,32 @@ impl Server {
             let written = sendkeys::key_bytes(key, modes);
             self.note_stray(pane_id, Some(key), &written, &written, modes.kitty_flags);
         }
-        let pane = self.panes.get_mut(&pane_id)?;
-        // What fits goes in as one piece, so that another command's bytes are never between
-        // its own; what does not waits its turn, in order.
+        match self.write_paced(pane_id, Some(client), bytes) {
+            Ok(true) => Some((true, String::new())),
+            Ok(false) => None,
+            Err(why) => Some((false, why)),
+        }
+    }
+
+    /// Give bytes to a pane's program at the pace it reads. What fits goes in as one piece, so
+    /// that another command's bytes are never between its own; what does not waits its turn, in
+    /// order, and goes in by steps as the program reads. Returns whether it all went in at once;
+    /// if not, `client` is answered when the last of it is in (nobody is, for `None`).
+    pub(super) fn write_paced(
+        &mut self,
+        pane_id: u64,
+        client: Option<u64>,
+        bytes: Vec<u8>,
+    ) -> Result<bool, String> {
+        let pane = self.panes.get_mut(&pane_id).ok_or("no such pane")?;
         if pane.sends.is_empty() && pane.input.len() + bytes.len() <= PANE_INPUT_SOFT_LIMIT {
             queue_pane_input(pane, &bytes);
-            return Some((true, String::new()));
+            return Ok(true);
+        }
+        if pane.sends.len() >= MAX_PENDING_SENDS {
+            return Err(format!(
+                "{MAX_PENDING_SENDS} sends are already waiting for this pane to read what is ahead of them"
+            ));
         }
         pane.sends.push_back(PendingSend {
             client,
@@ -334,7 +355,7 @@ impl Server {
             sent: 0,
         });
         self.pump_sends(pane_id);
-        None
+        Ok(false)
     }
 
     /// Move what sends are waiting into the pane's input while that input has room, and answer
@@ -355,7 +376,7 @@ impl Server {
                     pane.sends.pop_front();
                 }
                 queue_pane_input(pane, &step);
-                if done {
+                if let (true, Some(client)) = (done, client) {
                     finished.push(client);
                 }
             }
