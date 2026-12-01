@@ -79,13 +79,21 @@ impl Item {
         self
     }
 
-    /// The filter also finds the line by these words.
+    /// The filter also finds the line by these words. Only the start of a long text is looked
+    /// in: a list of buffers of several MiB each is made on every open and every delete.
     pub fn also_found_by(mut self, words: &str) -> Item {
+        let mut end = words.len().min(SEARCH_BYTES);
+        while !words.is_char_boundary(end) {
+            end -= 1;
+        }
         self.search.push(' ');
-        self.search.push_str(&words.to_lowercase());
+        self.search.push_str(&words[..end].to_lowercase());
         self
     }
 }
+
+/// How much of the text a line can be found by is looked in, at most.
+const SEARCH_BYTES: usize = 4096;
 
 pub struct Picker {
     pub kind: PickerKind,
@@ -692,6 +700,28 @@ mod tests {
             .enumerate()
             .map(|(i, n)| Item::new(i, (*n).to_string(), format!("{} windows", i + 1), i == 0))
             .collect()
+    }
+
+    #[test]
+    fn a_line_with_a_huge_text_is_found_by_its_start_only_and_costs_little_to_make() {
+        let big = format!("{}needle-at-the-end", "Lorem ipsum ".repeat(350_000));
+        let started = std::time::Instant::now();
+        let many: Vec<Item> = (0..50)
+            .map(|i| Item::new(i, format!("buffer{i}"), String::new(), false).also_found_by(&big))
+            .collect();
+        let took = started.elapsed();
+        assert!(
+            many.iter().all(|i| i.search.len() < 16 * 1024),
+            "the whole text was copied"
+        );
+        assert!(
+            took < std::time::Duration::from_millis(100),
+            "{took:?} for 50 buffers of 4 MiB"
+        );
+        assert!(
+            many[0].search.contains("lorem ipsum"),
+            "the start of the text is searched"
+        );
     }
 
     fn keys() -> ListKeys {
