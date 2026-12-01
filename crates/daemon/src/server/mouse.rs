@@ -52,6 +52,8 @@ pub(super) struct Click {
     cell: (u16, u16),
     /// 1, 2 or 3: how many presses in a row on this cell.
     count: u8,
+    /// The release of this press, or of the one before it in the run, copied the selection.
+    copied: bool,
 }
 
 /// How often the view scrolls while a selection is dragged at an edge of the pane.
@@ -365,11 +367,13 @@ impl Server {
             }
             _ => 1,
         };
+        let copied = count > 1 && s.last_click.is_some_and(|c| c.copied);
         s.last_click = Some(Click {
             at: now,
             pane,
             cell,
             count,
+            copied,
         });
         count
     }
@@ -416,8 +420,24 @@ impl Server {
             .get(&pane_id)
             .and_then(|p| p.copy.as_ref()?.selected_text(&p.term));
         if let Some(text) = text {
+            // The release of the double click copied the word; the line replaces that buffer.
+            let again = self
+                .sessions
+                .get(&session_id)
+                .and_then(|s| s.last_click)
+                .is_some_and(|c| c.count == 3 && c.copied);
+            if again {
+                let _ = self.clipboard.delete(None);
+            }
             self.copy_text(session_id, &text);
             self.exit_copy(session_id, pane_id);
+            if let Some(c) = self
+                .sessions
+                .get_mut(&session_id)
+                .and_then(|s| s.last_click.as_mut())
+            {
+                c.copied = true;
+            }
         }
     }
 

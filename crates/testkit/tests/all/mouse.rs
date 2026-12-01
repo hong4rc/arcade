@@ -638,3 +638,27 @@ fn in_copy_mode_now(client: &mut TestClient) -> bool {
     quiet(client);
     is_copy(&bar(client))
 }
+
+/// With `copy-on-release`, a triple click leaves the buffer of the line only: the word the
+/// double click let go of before it is not kept as a buffer of its own.
+#[test]
+fn with_copy_on_release_a_triple_click_leaves_one_buffer_the_line() {
+    let daemon = TestDaemon::start_with(|c| c.config.mouse_copy_on_release = true);
+    let mut client = client(&daemon);
+    client.type_line("echo hello-world again");
+    client.wait_for_row("hello-world again").unwrap();
+    let row = row_of(&client, "hello-world again");
+    for _ in 0..3 {
+        click(&mut client, 8, row);
+    }
+    let ok = client.wait_until(WAIT, |c| c.clipboard_writes.len() >= 2);
+    assert!(ok, "{:?}", client.clipboard_writes);
+    quiet(&mut client);
+    let (_, list) = daemon.command("script.list-buffers", &[]).unwrap();
+    assert_eq!(list.lines().count(), 1, "{list}");
+    assert!(
+        list.lines().next().unwrap().contains("hello-world again"),
+        "{list}"
+    );
+    assert!(!list.contains("\"world\""), "{list}");
+}
