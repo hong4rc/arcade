@@ -492,6 +492,9 @@ pub struct TestClient {
     pub host_notifications: Vec<(String, String)>,
     /// The progress reports the daemon passed to the host terminal, in order.
     pub host_progress: Vec<arcade_term::Progress>,
+    /// The kitty graphics commands the daemon passed to the host terminal (`ESC _ G ... ESC \`,
+    /// the bytes in between), in order.
+    pub host_images: Vec<Vec<u8>>,
     /// The titles the host terminal's window was given (OSC 0 or 2), in order.
     pub titles: Vec<String>,
     /// Every different text the status bar showed after a piece of output, in order: for a
@@ -521,6 +524,7 @@ impl TestClient {
             bells: 0,
             host_notifications: Vec::new(),
             host_progress: Vec::new(),
+            host_images: Vec::new(),
             titles: Vec::new(),
             status_seen: Vec::new(),
         };
@@ -535,6 +539,7 @@ impl TestClient {
         let mut client = Self::connect(socket)?;
         client.screen =
             Term::new(TermConfig::new(options.cols, options.rows)).map_err(|e| e.to_string())?;
+        client.screen.set_graphics(true);
         client.send_message(&ClientMessage::Attach(AttachRequest {
             session: options.session,
             create: options.create,
@@ -699,6 +704,7 @@ impl TestClient {
                                     Event::Title(title) => self.titles.push(title),
                                     Event::Bell => self.bells += 1,
                                     Event::Progress(report) => self.host_progress.push(report),
+                                    Event::Graphics(command) => self.host_images.push(command),
                                     Event::Notification { title, body } => {
                                         self.host_notifications.push((title, body));
                                     }

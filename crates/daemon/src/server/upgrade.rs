@@ -553,6 +553,7 @@ impl Server {
             let mut config = TermConfig::new(p.cols.max(1), p.rows.max(1));
             config.scrollback_lines = self.scrollback_lines;
             let mut term = Term::new(config).map_err(|e| format!("pane {}: {e}", p.id))?;
+            term.set_graphics(self.config.allow_images);
             let cursor = p
                 .cursor
                 .map(|(shape, blinking)| (cursor_shape(shape), blinking));
@@ -654,6 +655,7 @@ impl Server {
                     dead: p.dead,
                     argv: p.argv.clone(),
                     start_dir: p.start_dir.clone(),
+                    images: crate::images::PaneImages::default(),
                 },
             );
             built.panes += 1;

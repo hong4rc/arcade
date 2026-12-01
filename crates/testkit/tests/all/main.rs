@@ -19,6 +19,7 @@ mod first_key;
 mod focus_marks;
 mod hostbytes;
 mod hostkeys;
+mod images;
 mod interactions;
 mod keylist;
 mod keys;

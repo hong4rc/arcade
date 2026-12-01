@@ -293,6 +293,9 @@ pub struct Config {
     /// Whether letting go of the mouse copies the selection and leaves copy mode, as in tmux
     /// (`[mouse] copy-on-release`).
     pub mouse_copy_on_release: bool,
+    /// Whether the images a pane's program draws with the kitty graphics protocol (the form that
+    /// uses placeholder cells) are passed to the host terminal (`[terminal] allow-images`).
+    pub allow_images: bool,
     pub clipboard: ClipboardConfig,
     pub links: LinksConfig,
     /// Whether the daemon keeps the machine from sleeping because it sat idle.
@@ -339,6 +342,7 @@ impl Default for Config {
             scrollback_lines: None,
             scroll_position: true,
             mouse_copy_on_release: false,
+            allow_images: false,
             prevent_sleep: true,
             upgrade_auto: true,
             status_right: crate::statusright::RightConfig::default(),
@@ -1510,6 +1514,23 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                     }
                 }
             }
+            "terminal" => {
+                for (n, v) in table.iter() {
+                    match n.get_ref().as_ref() {
+                        "allow-images" => {
+                            if let Some(b) = r.boolean("allow-images", v) {
+                                config.allow_images = b;
+                            }
+                        }
+                        other => {
+                            r.error(
+                                n.span().start,
+                                unknown_key("terminal", other, &["allow-images"]),
+                            );
+                        }
+                    }
+                }
+            }
             "clipboard" => {
                 for (n, v) in table.iter() {
                     match n.get_ref().as_ref() {
@@ -1595,6 +1616,7 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                         "window",
                         "scrollback",
                         "mouse",
+                        "terminal",
                         "clipboard",
                         "power",
                         "environment",
@@ -1910,6 +1932,20 @@ position = "top"
         assert!(got[0].starts_with("line 2:"));
         let got = lines("[clipboard]\nmode = \"command\"\n");
         assert!(got[0].contains("needs command"), "{got:?}");
+    }
+
+    #[test]
+    fn images_are_not_passed_until_the_terminal_table_allows_them() {
+        assert!(!parse("").unwrap().allow_images);
+        assert!(
+            parse("[terminal]\nallow-images = true\n")
+                .unwrap()
+                .allow_images
+        );
+        let got = lines("[terminal]\nallow-images = 1\n");
+        assert_eq!(got.len(), 1, "{got:?}");
+        let got = lines("[terminal]\nallow_images = true\n");
+        assert_eq!(got.len(), 1, "{got:?}");
     }
 
     #[test]

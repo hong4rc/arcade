@@ -1,0 +1,339 @@
+//! Images that a pane's program draws with the kitty graphics protocol, passed to the host
+//! terminal (`[terminal] allow-images`).
+//!
+//! Only the form that lives inside the pane is passed: an image sent with a virtual placement
+//! (`U=1`), which the host draws where cells hold the placeholder character U+10EEEE. Those are
+//! ordinary cells of the pane's screen, so they are cut to the pane, drawn only while the pane
+//! is on screen, and gone with the window, like any other text. A placement at the host's
+//! cursor, a deletion by position, a query and an animation all depend on where the host's
+//! cursor or screen is, which is Arcade's and not the pane's, so they are dropped.
+//!
+//! Everything passed is rebuilt from checked pieces, never copied through: keys and values of
+//! the control part are letters, digits and `-`, the data is base64, and `q=2` is always added
+//! so the host never answers (its answer would arrive as keys typed into some pane).
+
+use std::collections::BTreeSet;
+
+/// How many different images one pane may have at the host at a time.
+pub const IMAGES_PER_PANE: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Chunks {
+    #[default]
+    None,
+    /// The command that started a transfer was passed, so its next pieces are too.
+    Pass,
+    /// It was dropped, so its next pieces are too.
+    Drop,
+}
+
+/// What a pane has put at the host: the image numbers it sent that are still there.
+#[derive(Debug, Default)]
+pub struct PaneImages {
+    ids: BTreeSet<u32>,
+    chunks: Chunks,
+    /// The session whose client was sent them, to take them back when the pane closes.
+    pub session: Option<u64>,
+}
+
+fn host_command(control: &str, payload: &str) -> Vec<u8> {
+    let mut out = format!("\x1b_G{control}");
+    if !payload.is_empty() {
+        out.push(';');
+        out.push_str(payload);
+    }
+    out.push_str("\x1b\\");
+    out.into_bytes()
+}
+
+fn delete_one(id: u32) -> Vec<u8> {
+    host_command(&format!("a=d,d=I,i={id},q=2"), "")
+}
+
+struct Command<'a> {
+    keys: Vec<(&'a str, &'a str)>,
+    payload: &'a str,
+}
+
+impl<'a> Command<'a> {
+    fn parse(apc: &'a [u8]) -> Option<Command<'a>> {
+        let text = std::str::from_utf8(apc).ok()?.strip_prefix('G')?;
+        let (control, payload) = text.split_once(';').unwrap_or((text, ""));
+        let valid_value = |v: &str| v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        let mut keys = Vec::new();
+        for part in control.split(',').filter(|p| !p.is_empty()) {
+            let (k, v) = part.split_once('=')?;
+            if k.len() != 1 || !k.bytes().all(|b| b.is_ascii_alphabetic()) || !valid_value(v) {
+                return None;
+            }
+            keys.push((k, v));
+        }
+        if !payload
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            return None;
+        }
+        Some(Command { keys, payload })
+    }
+
+    fn get(&self, key: &str) -> Option<&'a str> {
+        self.keys.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+    }
+
+    fn id(&self) -> Option<u32> {
+        self.get("i")?.parse().ok().filter(|n| *n != 0)
+    }
+
+    fn more(&self) -> bool {
+        self.get("m") == Some("1")
+    }
+
+    /// The command for the host: its own keys but `q`, then `q=2`.
+    fn for_host(&self) -> Vec<u8> {
+        let mut control: Vec<String> = self
+            .keys
+            .iter()
+            .filter(|(k, _)| *k != "q")
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        control.push("q=2".to_string());
+        host_command(&control.join(","), self.payload)
+    }
+}
+
+impl PaneImages {
+    /// Take one command of the program (`G...`, without `ESC _` and the terminator). What comes
+    /// back is what to write to the host terminal: nothing when the command is not passed on.
+    pub fn command(&mut self, apc: &[u8]) -> Vec<u8> {
+        let Some(cmd) = Command::parse(apc) else {
+            // Not a command we can vouch for; what it was in the middle of is lost with it.
+            self.chunks = Chunks::None;
+            return Vec::new();
+        };
+        let continuation =
+            self.chunks != Chunks::None && cmd.get("a").is_none() && cmd.get("i").is_none();
+        if continuation {
+            let pass = self.chunks == Chunks::Pass;
+            if !cmd.more() {
+                self.chunks = Chunks::None;
+            }
+            return if pass { cmd.for_host() } else { Vec::new() };
+        }
+        self.chunks = Chunks::None;
+        match cmd.get("a").unwrap_or("t") {
+            action @ ("t" | "T") => {
+                let allowed = cmd.get("I").is_none()
+                    && matches!(cmd.get("t"), None | Some("d"))
+                    && (action == "t" || cmd.get("U") == Some("1"));
+                let Some(id) = cmd.id().filter(|_| allowed) else {
+                    self.chunks = if cmd.more() {
+                        Chunks::Drop
+                    } else {
+                        Chunks::None
+                    };
+                    return Vec::new();
+                };
+                if self.ids.len() >= IMAGES_PER_PANE && !self.ids.contains(&id) {
+                    self.chunks = if cmd.more() {
+                        Chunks::Drop
+                    } else {
+                        Chunks::None
+                    };
+                    return Vec::new();
+                }
+                self.ids.insert(id);
+                self.chunks = if cmd.more() {
+                    Chunks::Pass
+                } else {
+                    Chunks::None
+                };
+                cmd.for_host()
+            }
+            "p" => match cmd.id() {
+                Some(id)
+                    if self.ids.contains(&id)
+                        && cmd.get("U") == Some("1")
+                        && cmd.get("I").is_none() =>
+                {
+                    cmd.for_host()
+                }
+                _ => Vec::new(),
+            },
+            "d" => match cmd.get("d").unwrap_or("a") {
+                "a" | "A" => self.take_all(),
+                which @ ("i" | "I") => match cmd.id() {
+                    Some(id) if self.ids.contains(&id) => {
+                        if which == "I" {
+                            self.ids.remove(&id);
+                        }
+                        cmd.for_host()
+                    }
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// Deletions for every image this pane has at the host, and forget them.
+    pub fn take_all(&mut self) -> Vec<u8> {
+        self.chunks = Chunks::None;
+        std::mem::take(&mut self.ids)
+            .into_iter()
+            .flat_map(delete_one)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pass(p: &mut PaneImages, apc: &str) -> String {
+        String::from_utf8(p.command(apc.as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn a_virtual_image_is_passed_with_the_host_told_not_to_answer() {
+        let mut p = PaneImages::default();
+        assert_eq!(
+            pass(&mut p, "Gi=7,a=T,U=1,f=24,s=1,v=1,q=1;AAAA"),
+            "\x1b_Gi=7,a=T,U=1,f=24,s=1,v=1,q=2;AAAA\x1b\\"
+        );
+        assert_eq!(
+            pass(&mut p, "Gi=8,a=t,f=100"),
+            "\x1b_Gi=8,a=t,f=100,q=2\x1b\\"
+        );
+        assert!(!p.is_empty());
+    }
+
+    #[test]
+    fn a_display_at_the_cursor_is_dropped() {
+        let mut p = PaneImages::default();
+        assert_eq!(pass(&mut p, "Gi=7,a=T,f=24,s=1,v=1;AAAA"), "");
+        assert_eq!(pass(&mut p, "Gi=7,a=T,U=0;AAAA"), "");
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn a_transfer_in_pieces_goes_whole_or_not_at_all() {
+        let mut p = PaneImages::default();
+        assert!(!pass(&mut p, "Gi=1,a=T,U=1,m=1;AAAA").is_empty());
+        assert_eq!(pass(&mut p, "Gm=1;BBBB"), "\x1b_Gm=1,q=2;BBBB\x1b\\");
+        assert_eq!(pass(&mut p, "Gm=0;CCCC"), "\x1b_Gm=0,q=2;CCCC\x1b\\");
+        // Done: a piece with no command in front of it is nothing now? It is a command of its
+        // own with the default action, and has no image number.
+        assert_eq!(pass(&mut p, "Gm=0;DDDD"), "");
+
+        assert_eq!(pass(&mut p, "Gi=2,a=T,m=1;AAAA"), "");
+        assert_eq!(pass(&mut p, "Gm=1;BBBB"), "");
+        assert_eq!(pass(&mut p, "Gm=0;CCCC"), "");
+    }
+
+    #[test]
+    fn files_and_shared_memory_are_never_named_to_the_host() {
+        let mut p = PaneImages::default();
+        for t in ["f", "t", "s"] {
+            assert_eq!(pass(&mut p, &format!("Gi=1,a=T,U=1,t={t};L3RtcC94")), "");
+        }
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn an_image_number_the_host_would_pick_is_dropped() {
+        let mut p = PaneImages::default();
+        assert_eq!(pass(&mut p, "GI=3,a=T,U=1;AAAA"), "");
+        assert_eq!(pass(&mut p, "Ga=T,U=1;AAAA"), "");
+        assert_eq!(pass(&mut p, "Gi=0,a=T,U=1;AAAA"), "");
+    }
+
+    #[test]
+    fn anything_that_is_not_plain_keys_and_base64_is_dropped() {
+        let mut p = PaneImages::default();
+        for bad in [
+            "Gi=1,a=T,U=1;AA\x07AA",
+            "Gi=1,a=T,U=1;AA AA",
+            "Gi=1,a=T,U=1;AA\u{9c}",
+            "Gi=1,a=T\x1b,U=1;AAAA",
+            "Gi=1,a=T,U=1,zz;AAAA",
+            "Gi=1,ab=T,U=1;AAAA",
+            "Gi=1,a=T;U=1;AAAA",
+            "Gi=1,a=T,U=1,x=a;b;AAAA",
+            "Xi=1",
+        ] {
+            assert_eq!(pass(&mut p, bad), "", "{bad:?}");
+        }
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn a_placement_is_passed_only_for_an_image_the_pane_sent() {
+        let mut p = PaneImages::default();
+        assert_eq!(pass(&mut p, "Gi=5,a=p,U=1,c=3,r=2"), "");
+        pass(&mut p, "Gi=5,a=t");
+        assert_eq!(
+            pass(&mut p, "Gi=5,a=p,U=1,c=3,r=2"),
+            "\x1b_Gi=5,a=p,U=1,c=3,r=2,q=2\x1b\\"
+        );
+        assert_eq!(pass(&mut p, "Gi=5,a=p,c=3,r=2"), "");
+    }
+
+    #[test]
+    fn delete_all_takes_back_only_what_this_pane_sent() {
+        let mut p = PaneImages::default();
+        pass(&mut p, "Gi=5,a=t");
+        pass(&mut p, "Gi=9,a=t");
+        assert_eq!(
+            pass(&mut p, "Ga=d,d=A,q=2"),
+            "\x1b_Ga=d,d=I,i=5,q=2\x1b\\\x1b_Ga=d,d=I,i=9,q=2\x1b\\"
+        );
+        assert!(p.is_empty());
+        assert_eq!(pass(&mut p, "Ga=d,d=A"), "");
+    }
+
+    #[test]
+    fn a_delete_by_number_is_passed_for_the_panes_own_images_only() {
+        let mut p = PaneImages::default();
+        pass(&mut p, "Gi=5,a=t");
+        assert_eq!(pass(&mut p, "Ga=d,d=I,i=6"), "");
+        assert_eq!(pass(&mut p, "Ga=d,d=I,i=5"), "\x1b_Ga=d,d=I,i=5,q=2\x1b\\");
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn a_delete_by_position_is_dropped() {
+        let mut p = PaneImages::default();
+        pass(&mut p, "Gi=5,a=t");
+        for d in [
+            "c", "C", "p", "P", "q", "x", "X", "y", "Y", "z", "Z", "n", "N",
+        ] {
+            assert_eq!(pass(&mut p, &format!("Ga=d,d={d},i=5")), "", "d={d}");
+        }
+        assert!(!p.is_empty());
+    }
+
+    #[test]
+    fn queries_and_animation_are_dropped() {
+        let mut p = PaneImages::default();
+        for a in ["q", "f", "a", "c"] {
+            assert_eq!(pass(&mut p, &format!("Gi=5,a={a}")), "", "a={a}");
+        }
+    }
+
+    #[test]
+    fn a_pane_may_have_only_so_many_images_at_the_host() {
+        let mut p = PaneImages::default();
+        for i in 1..=IMAGES_PER_PANE {
+            assert!(!pass(&mut p, &format!("Gi={i},a=t")).is_empty());
+        }
+        assert_eq!(pass(&mut p, "Gi=1000,a=t"), "");
+        assert!(!pass(&mut p, "Gi=3,a=t").is_empty());
+    }
+}

@@ -147,6 +147,7 @@ impl Server {
             // The waits on the old program end with the way it was ended.
             self.end_pane_waits(pane_id, Some(128 + libc::SIGKILL));
         }
+        self.take_back_images(pane_id);
         let Some(mut old) = self.panes.remove(&pane_id) else {
             return Err("no such pane".to_string());
         };

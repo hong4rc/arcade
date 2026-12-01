@@ -1284,6 +1284,17 @@ impl Server {
                     .with_running(self.helper_commands.clone());
         }
         self.keymap = new.keymap();
+        if new.allow_images != self.config.allow_images {
+            let ids: Vec<u64> = self.panes.keys().copied().collect();
+            for id in ids {
+                if !new.allow_images {
+                    self.take_back_images(id);
+                }
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.term.set_graphics(new.allow_images);
+                }
+            }
+        }
         if let Some(lines) = new.scrollback_lines {
             self.scrollback_lines = lines;
         }

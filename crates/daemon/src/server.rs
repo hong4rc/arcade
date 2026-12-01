@@ -227,6 +227,8 @@ struct Pane {
     /// The words the program was started with (none for the shell) and where, for a respawn.
     argv: Vec<String>,
     start_dir: String,
+    /// The images the pane's program has put at the host terminal (`[terminal] allow-images`).
+    images: crate::images::PaneImages,
 }
 
 /// When a pane stays after its program ended.
@@ -1819,7 +1821,8 @@ impl Server {
 
         let mut config = TermConfig::new(cols, rows);
         config.scrollback_lines = self.scrollback_lines;
-        let term = Term::new(config).map_err(|e| e.to_string())?;
+        let mut term = Term::new(config).map_err(|e| e.to_string())?;
+        term.set_graphics(self.config.allow_images);
 
         let fd = spawned.master.as_raw_fd();
         self.poll
@@ -1887,6 +1890,7 @@ impl Server {
             dead: false,
             argv,
             start_dir: cwd,
+            images: crate::images::PaneImages::default(),
         })
     }
 
@@ -2156,6 +2160,7 @@ impl Server {
         let mut signals = Vec::new();
         let mut title_changed = false;
         let mut progress_changed = false;
+        let mut images_out: Vec<u8> = Vec::new();
 
         if pane.term.has_events() {
             // Who has the terminal now: a title belongs to the program that wrote it. Asked
@@ -2203,6 +2208,9 @@ impl Server {
                         pane.progress_seq += 1;
                         progress_changed = true;
                     }
+                    TermEvent::Graphics(command) => {
+                        images_out.extend_from_slice(&pane.images.command(&command));
+                    }
                     TermEvent::Bell => signals.push(crate::notify::Signal::new(
                         crate::notify::Class::Info,
                         crate::notify::TERMINAL_SOURCE,
@@ -2235,6 +2243,9 @@ impl Server {
                 }
                 queue_pane_input(pane, &replies);
             }
+        }
+        if !images_out.is_empty() {
+            self.pass_images(pane_id, &images_out);
         }
         // A tab that shows the title of the program has to be drawn again; only the bar is.
         if title_changed && self.config.tab_format.uses(crate::format::Field::Title) {
@@ -2271,6 +2282,38 @@ impl Server {
             self.note_pane(pane_id, text);
         }
         ended
+    }
+
+    /// Write what a pane's program drew with the kitty graphics protocol to the host terminal of
+    /// the session that holds the pane, ahead of the screen update that has its placeholders.
+    fn pass_images(&mut self, pane_id: u64, bytes: &[u8]) {
+        let Some((session_id, _)) = self.locate_pane(pane_id) else {
+            return;
+        };
+        if let Some(pane) = self.panes.get_mut(&pane_id) {
+            pane.images.session = Some(session_id);
+        }
+        if let Some(client) = self.sessions.get(&session_id).and_then(|s| s.client) {
+            self.send_output(client, bytes);
+        }
+    }
+
+    /// Take back from the host terminal the images a pane put there.
+    fn take_back_images(&mut self, pane_id: u64) {
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return;
+        };
+        let session = pane.images.session;
+        let bytes = pane.images.take_all();
+        if bytes.is_empty() {
+            return;
+        }
+        let client = session
+            .and_then(|s| self.sessions.get(&s))
+            .and_then(|s| s.client);
+        if let Some(client) = client {
+            self.send_output(client, &bytes);
+        }
     }
 
     /// Whether some session has a client attached.
@@ -2517,6 +2560,7 @@ impl Server {
         self.notices.forget(pane_id);
         let exit_code = self.panes.get(&pane_id).and_then(|p| p.exit_code);
         self.end_pane_waits(pane_id, exit_code);
+        self.take_back_images(pane_id);
         if let Some(pane) = self.panes.remove(&pane_id) {
             for send in pane.sends {
                 self.finish_command(

@@ -32,6 +32,7 @@ mod compose;
 pub mod config;
 mod copy;
 pub mod format;
+mod images;
 mod keymap;
 mod keys;
 pub mod keytools;
