@@ -32,8 +32,9 @@ const PATTERN_SIZE_LIMIT: usize = 1024 * 1024;
 /// that prints a lot is looked at fifty times a second at most.
 const SCREEN_LOOK_INTERVAL: Duration = Duration::from_millis(20);
 
-/// How much a client that does not read may have queued for it before its wait is ended.
-const BACKLOG_LIMIT: usize = 4 * 1024 * 1024;
+/// How much a client that does not read may have queued for it before its wait is ended, and
+/// before the images of a pane are no longer queued for it.
+pub(super) const BACKLOG_LIMIT: usize = 4 * 1024 * 1024;
 
 /// What the exit code of a program is told as when the pane was closed under it: the hangup that
 /// closing sends.
@@ -109,7 +110,7 @@ fn span(text: &str, what: &str) -> Result<Duration, String> {
 
 impl Server {
     /// The bytes queued for a client that it has not taken yet.
-    fn backlog(&self, client: u64) -> usize {
+    pub(super) fn backlog(&self, client: u64) -> usize {
         self.clients
             .get(&client)
             .map_or(0, |c| c.out.len() - c.out_pos)

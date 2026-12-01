@@ -2300,6 +2300,11 @@ impl Server {
         let Some(client) = self.sessions.get(&session_id).and_then(|s| s.client) else {
             return;
         };
+        // Frames wait for the client to take what is queued; images do not, so a client that
+        // reads nothing (stopped, or behind a slow link) would be queued images without end.
+        if self.backlog(client) > waits::BACKLOG_LIMIT {
+            return;
+        }
         if let Some(pane) = self.panes.get_mut(&pane_id) {
             pane.images.client = Some(client);
         }

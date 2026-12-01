@@ -232,3 +232,29 @@ fn the_files_a_program_names_are_never_named_to_the_host() {
     settle(&mut client);
     assert!(client.host_images.is_empty());
 }
+
+#[test]
+fn a_client_that_does_not_read_is_not_sent_images_without_end() {
+    let daemon = daemon(true);
+    let mut client = start(&daemon);
+    let dir = daemon.dir().to_path_buf();
+    let one = dir.join("one-image");
+    let mut line = b"\x1b_Gi=1,a=t,f=24,s=1,v=1,q=2;".to_vec();
+    line.extend(std::iter::repeat_n(b'A', 60 * 1024));
+    line.extend_from_slice(b"\x1b\\");
+    std::fs::write(&one, &line).unwrap();
+    // About 18 MiB of images, written while the client reads nothing.
+    client.type_line(&format!(
+        "i=0; while [ $i -lt 300 ]; do cat {}; i=$((i+1)); done; echo done-$((20+22))",
+        one.display()
+    ));
+    std::thread::sleep(Duration::from_secs(4));
+    client.wait_for_text("done-42").unwrap();
+    settle(&mut client);
+    let received: usize = client.host_images.iter().map(Vec::len).sum();
+    assert!(
+        received < 8 * 1024 * 1024,
+        "the daemon queued {received} bytes of images for a client that was not reading"
+    );
+    assert!(received > 0);
+}
