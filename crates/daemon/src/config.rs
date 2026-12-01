@@ -290,6 +290,9 @@ pub struct Config {
     pub scrollback_lines: Option<usize>,
     /// Whether a pane in copy mode shows `[above/history]` on its first row.
     pub scroll_position: bool,
+    /// Whether letting go of the mouse copies the selection and leaves copy mode, as in tmux
+    /// (`[mouse] copy-on-release`).
+    pub mouse_copy_on_release: bool,
     pub clipboard: ClipboardConfig,
     pub links: LinksConfig,
     /// Whether the daemon keeps the machine from sleeping because it sat idle.
@@ -335,6 +338,7 @@ impl Default for Config {
             renumber: true,
             scrollback_lines: None,
             scroll_position: true,
+            mouse_copy_on_release: false,
             prevent_sleep: true,
             upgrade_auto: true,
             status_right: crate::statusright::RightConfig::default(),
@@ -1489,6 +1493,23 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                     }
                 }
             }
+            "mouse" => {
+                for (n, v) in table.iter() {
+                    match n.get_ref().as_ref() {
+                        "copy-on-release" => {
+                            if let Some(b) = r.boolean("copy-on-release", v) {
+                                config.mouse_copy_on_release = b;
+                            }
+                        }
+                        other => {
+                            r.error(
+                                n.span().start,
+                                unknown_key("mouse", other, &["copy-on-release"]),
+                            );
+                        }
+                    }
+                }
+            }
             "clipboard" => {
                 for (n, v) in table.iter() {
                     match n.get_ref().as_ref() {
@@ -1573,6 +1594,7 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                         "status",
                         "window",
                         "scrollback",
+                        "mouse",
                         "clipboard",
                         "power",
                         "environment",
@@ -1888,6 +1910,20 @@ position = "top"
         assert!(got[0].starts_with("line 2:"));
         let got = lines("[clipboard]\nmode = \"command\"\n");
         assert!(got[0].contains("needs command"), "{got:?}");
+    }
+
+    #[test]
+    fn copy_on_release_is_off_until_the_mouse_table_turns_it_on() {
+        assert!(!parse("").unwrap().mouse_copy_on_release);
+        assert!(
+            parse("[mouse]\ncopy-on-release = true\n")
+                .unwrap()
+                .mouse_copy_on_release
+        );
+        let got = lines("[mouse]\ncopy-on-release = 1\n");
+        assert!(got[0].starts_with("line 2:"), "{got:?}");
+        let got = lines("[mouse]\ncopy_on_release = true\n");
+        assert!(got[0].starts_with("line 2:"), "{got:?}");
     }
 
     #[test]

@@ -63,7 +63,7 @@ fn bar(client: &TestClient) -> String {
 
 /// The bar's word for copy mode: `COPY`, or `VISUAL` once a selection exists.
 fn is_copy(bar: &str) -> bool {
-    ["COPY", "VISUAL", "V-LINE"]
+    ["COPY", "VISUAL", "V-LINE", "V-BLOCK"]
         .iter()
         .any(|w| bar.contains(&format!(" {w} ")))
 }
@@ -350,7 +350,9 @@ fn a_click_without_a_drag_does_not_open_copy_mode() {
     client.type_line("echo hello-world");
     client.wait_for_row("hello-world").unwrap();
     click(&mut client, 2, 3);
-    // Moves inside the cell of the press are not a drag either.
+    // Moves inside the cell of the press are not a drag either (and a press so soon after the
+    // click would be a double click, which does select).
+    std::thread::sleep(Duration::from_millis(400));
     press(&mut client, 2, 3);
     report(&mut client, 32, 2, 3, false);
     release(&mut client, 2, 3);
@@ -447,4 +449,170 @@ fn a_list_a_prompt_and_the_lock_keep_the_mouse_from_the_pane() {
     quiet(&mut client);
     assert!(!is_copy(&bar(&client)));
     assert_eq!(client.focused_pane_id(), right);
+}
+
+/// The screen row (from the top of the terminal) whose text is exactly `text`.
+fn row_of(client: &TestClient, text: &str) -> u16 {
+    client
+        .screen_rows()
+        .iter()
+        .position(|r| r == text)
+        .unwrap_or_else(|| panic!("no row {text:?}:\n{}", client.screen_text())) as u16
+}
+
+fn copied(client: &mut TestClient, key: &[u8]) -> Vec<u8> {
+    client.send(key);
+    let ok = client.wait_until(WAIT, |c| !c.clipboard_writes.is_empty());
+    assert!(ok, "{}", client.screen_text());
+    client.clipboard_writes[0].clone()
+}
+
+#[test]
+fn a_double_click_selects_the_word_and_a_triple_click_the_line() {
+    let daemon = TestDaemon::start();
+    let mut client = client(&daemon);
+    client.type_line("echo aa-bb cc");
+    client.wait_for_row("aa-bb cc").unwrap();
+    let row = row_of(&client, "aa-bb cc");
+    click(&mut client, 6, row);
+    press(&mut client, 6, row);
+    assert!(in_copy_mode(&mut client), "{}", client.screen_text());
+    release(&mut client, 6, row);
+    quiet(&mut client);
+    assert!(client.clipboard_writes.is_empty());
+    assert!(bar(&client).contains(" VISUAL"), "{}", bar(&client));
+    assert_eq!(copied(&mut client, b"y"), b"cc".to_vec());
+
+    let daemon = TestDaemon::start();
+    let mut client = self::client(&daemon);
+    client.type_line("echo aa-bb cc");
+    client.wait_for_row("aa-bb cc").unwrap();
+    let row = row_of(&client, "aa-bb cc");
+    click(&mut client, 1, row);
+    click(&mut client, 1, row);
+    press(&mut client, 1, row);
+    release(&mut client, 1, row);
+    assert!(client.wait_until(WAIT, |c| bar(c).contains(" V-LINE")));
+    assert_eq!(copied(&mut client, b"y"), b"aa-bb cc".to_vec());
+}
+
+#[test]
+fn two_clicks_far_apart_in_time_or_place_are_not_a_double_click() {
+    let daemon = TestDaemon::start();
+    let mut client = client(&daemon);
+    client.type_line("echo aa-bb cc");
+    client.wait_for_row("aa-bb cc").unwrap();
+    let row = row_of(&client, "aa-bb cc");
+    click(&mut client, 1, row);
+    std::thread::sleep(Duration::from_millis(450));
+    click(&mut client, 1, row);
+    click(&mut client, 6, row);
+    click(&mut client, 7, row);
+    quiet(&mut client);
+    assert!(!is_copy(&bar(&client)), "{}", bar(&client));
+}
+
+#[test]
+fn dragging_after_a_double_click_grows_by_whole_words_and_after_a_triple_click_by_lines() {
+    let daemon = TestDaemon::start();
+    let mut client = client(&daemon);
+    client.type_line("printf 'one two three\\nsecond row\\nlast\\n'");
+    client.wait_for_row("last").unwrap();
+    let row = row_of(&client, "one two three");
+    click(&mut client, 5, row);
+    press(&mut client, 5, row);
+    report(&mut client, 32, 9, row, false);
+    report(&mut client, 32, 10, row, false);
+    release(&mut client, 10, row);
+    assert!(in_copy_mode(&mut client));
+    assert_eq!(copied(&mut client, b"y"), b"two three".to_vec());
+
+    let daemon = TestDaemon::start();
+    let mut client = self::client(&daemon);
+    client.type_line("printf 'one two three\\nsecond row\\nlast\\n'");
+    client.wait_for_row("last").unwrap();
+    let row = row_of(&client, "one two three");
+    click(&mut client, 5, row);
+    click(&mut client, 5, row);
+    press(&mut client, 5, row);
+    report(&mut client, 32, 2, row + 1, false);
+    release(&mut client, 2, row + 1);
+    assert!(client.wait_until(WAIT, |c| bar(c).contains(" V-LINE")));
+    assert_eq!(
+        copied(&mut client, b"y"),
+        b"one two three\nsecond row".to_vec()
+    );
+}
+
+#[test]
+fn with_copy_on_release_letting_go_copies_and_leaves_copy_mode() {
+    let daemon = TestDaemon::start_with(|c| c.config.mouse_copy_on_release = true);
+    let mut client = client(&daemon);
+    client.type_line("echo hello-world");
+    client.wait_for_row("hello-world").unwrap();
+    let row = row_of(&client, "hello-world");
+    drag(&mut client, (0, row), (4, row));
+    let ok = client.wait_until(WAIT, |c| !c.clipboard_writes.is_empty());
+    assert!(ok, "{}", client.screen_text());
+    assert_eq!(client.clipboard_writes, vec![b"hello".to_vec()]);
+    assert!(left_copy_mode(&mut client));
+    // A double click copies its word at the release, too.
+    click(&mut client, 8, row);
+    press(&mut client, 8, row);
+    release(&mut client, 8, row);
+    let ok = client.wait_until(WAIT, |c| c.clipboard_writes.len() == 2);
+    assert!(ok, "{}", client.screen_text());
+    assert_eq!(client.clipboard_writes[1], b"world".to_vec());
+    assert!(left_copy_mode(&mut client));
+    // A click that selects nothing copies nothing.
+    click(&mut client, 2, row);
+    quiet(&mut client);
+    assert_eq!(client.clipboard_writes.len(), 2);
+}
+
+#[test]
+fn shift_takes_the_mouse_from_a_program_that_asked_for_it() {
+    let daemon = TestDaemon::start();
+    let mut client = client(&daemon);
+    mouse_program(&mut client, "1002h\\033[?1006h");
+    report(&mut client, 4, 1, 3, false);
+    report(&mut client, 4 + 32, 6, 3, false);
+    report(&mut client, 4, 6, 3, true);
+    assert!(in_copy_mode(&mut client), "{}", client.screen_text());
+    assert!(
+        !client.screen_text().contains("^[[<"),
+        "{}",
+        client.screen_text()
+    );
+}
+
+#[test]
+fn a_program_that_asked_for_the_mouse_gets_double_clicks_as_plain_presses() {
+    let daemon = TestDaemon::start();
+    let mut client = client(&daemon);
+    mouse_program(&mut client, "1002h\\033[?1006h");
+    click(&mut client, 3, 3);
+    click(&mut client, 3, 3);
+    wait_screen_has(&mut client, "^[[<0;4;4M^[[<0;4;4m^[[<0;4;4M^[[<0;4;4m");
+    assert!(!is_copy(&bar(&client)));
+}
+
+#[test]
+fn the_mouse_on_a_divider_is_not_sent_to_the_programs_beside_it() {
+    let daemon = TestDaemon::start();
+    let mut client = client(&daemon);
+    let divider = split(&mut client);
+    client.type_line("stty raw -echo; printf '\\033[?1003h\\033[?1006h'; echo re''ady; cat -vt");
+    wait_screen_has(&mut client, "ready");
+    quiet(&mut client);
+    report(&mut client, 64, divider, 5, false);
+    report(&mut client, 2, divider, 5, false);
+    report(&mut client, 35, divider, 5, false);
+    report(&mut client, 2, divider, 5, true);
+    quiet(&mut client);
+    assert!(
+        !client.screen_text().contains("^[[<"),
+        "{}",
+        client.screen_text()
+    );
 }

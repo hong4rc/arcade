@@ -126,6 +126,10 @@ commands:
                                   eval \"$(arcade show-environment -s)\"
   (config) [status] right = \"{cpu} {memory} {load} {time} {host} {command:name}\"
                                   a text on the right end of the status bar; empty by default
+  (config) [mouse] copy-on-release = true
+                                  letting go of the mouse copies the selection and leaves copy
+                                  mode (off by default); double click selects a word, triple
+                                  click a line; in copy mode Ctrl+v selects a rectangle
   version, --version              print the version
 ";
 

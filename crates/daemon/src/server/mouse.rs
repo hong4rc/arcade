@@ -3,9 +3,13 @@
 //! The host terminal reports the mouse in the SGR form (see `render::MOUSE_ON`). A pane whose
 //! program asked for the mouse gets the reports, written the way that program asked for them;
 //! every other pane is Arcade's: the wheel scrolls its copy mode and a drag selects text, without
-//! copying. Holding Alt makes Arcade take the mouse from a program that asked for it.
+//! copying (unless `[mouse] copy-on-release` is on). A double click selects a word and a triple
+//! click a line, and dragging after either grows the selection by words or lines. Holding Alt or
+//! Shift makes Arcade take the mouse from a program that asked for it.
 
 use arcade_term::{Mods, MouseLevel};
+
+use crate::copy::Unit;
 
 use super::actions::Ctx;
 use super::*;
@@ -34,6 +38,20 @@ pub(super) struct Drag {
     /// When the view scrolls next; none while the pointer is inside the pane or the view cannot
     /// move, so a drag that is not at an edge costs no wake-up.
     pub(super) next_tick: Option<Instant>,
+}
+
+/// The longest time between two presses that make a double or a triple click (as tmux's
+/// `double-click-time`).
+const MULTI_CLICK: Duration = Duration::from_millis(300);
+
+/// The last left press that Arcade took.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Click {
+    at: Instant,
+    pane: u64,
+    cell: (u16, u16),
+    /// 1, 2 or 3: how many presses in a row on this cell.
+    count: u8,
 }
 
 /// How often the view scrolls while a selection is dragged at an edge of the pane.
@@ -210,12 +228,13 @@ impl Server {
                     self.focus_by_mouse(session_id, window_id, pane);
                 }
                 let from = (m.x - rect.x, m.y - rect.y);
+                let count = self.count_click(session_id, pane, from, ours && button == 0);
                 let drag = Drag {
                     pane,
                     rect,
                     from,
                     forward: !ours,
-                    selecting: false,
+                    selecting: count > 1,
                     edge: 0,
                     col: from.0,
                     next_tick: None,
@@ -224,6 +243,13 @@ impl Server {
                 self.set_drag(session_id, (!ours || button == 0).then_some(drag));
                 if !ours {
                     self.forward_mouse(pane, m, from);
+                } else if count > 1 {
+                    self.select_unit_by_mouse(
+                        session_id,
+                        pane,
+                        from,
+                        if count == 2 { Unit::Word } else { Unit::Line },
+                    );
                 }
             }
             MouseKind::Drag(_) | MouseKind::Release(_) => {
@@ -240,6 +266,9 @@ impl Server {
                 }
                 if matches!(m.kind, MouseKind::Release(_)) {
                     self.set_drag(session_id, None);
+                    if !drag.forward && drag.selecting && self.config.mouse_copy_on_release {
+                        self.copy_mouse_selection(session_id, drag.pane);
+                    }
                 }
             }
             MouseKind::Move => {
@@ -307,6 +336,82 @@ impl Server {
         }
     }
 
+    /// Count this press with the ones just before it: 1 for a first press, 2 and 3 for the
+    /// presses that follow within `MULTI_CLICK` on the same cell of the same pane, then 1 again.
+    /// A press that is not a left press Arcade takes ends the run.
+    fn count_click(&mut self, session_id: u64, pane: u64, cell: (u16, u16), counts: bool) -> u8 {
+        let Some(s) = self.sessions.get_mut(&session_id) else {
+            return 1;
+        };
+        if !counts {
+            s.last_click = None;
+            return 1;
+        }
+        let now = Instant::now();
+        let count = match s.last_click {
+            Some(c)
+                if c.pane == pane && c.cell == cell && now.duration_since(c.at) <= MULTI_CLICK =>
+            {
+                c.count % 3 + 1
+            }
+            _ => 1,
+        };
+        s.last_click = Some(Click {
+            at: now,
+            pane,
+            cell,
+            count,
+        });
+        count
+    }
+
+    /// Open copy mode on the pane when it is not in it. True when it was opened.
+    fn open_copy_for_mouse(&mut self, pane_id: u64) -> bool {
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return false;
+        };
+        if pane.copy.is_some() {
+            return false;
+        }
+        let (cols, rows) = (pane.term.cols(), pane.term.rows());
+        pane.term.anchor_last_row();
+        pane.copy = Some(Copy::enter(
+            &pane.term,
+            pane.term.cursor_position(),
+            cols,
+            rows,
+        ));
+        true
+    }
+
+    fn select_unit_by_mouse(&mut self, session_id: u64, pane_id: u64, at: (u16, u16), unit: Unit) {
+        let opened = self.open_copy_for_mouse(pane_id);
+        if let Some(pane) = self.panes.get_mut(&pane_id)
+            && let Some(copy) = pane.copy.as_mut()
+        {
+            copy.select_unit(&pane.term, at, unit);
+        }
+        if opened {
+            self.copy_mode_changed(session_id);
+        }
+        if let Some(s) = self.sessions.get_mut(&session_id) {
+            s.chrome_dirty = true;
+        }
+    }
+
+    /// Letting go of the mouse with `[mouse] copy-on-release` on: copy what is selected and leave
+    /// copy mode, as `copy.yank` does.
+    fn copy_mouse_selection(&mut self, session_id: u64, pane_id: u64) {
+        let text = self
+            .panes
+            .get(&pane_id)
+            .and_then(|p| p.copy.as_ref()?.selected_text(&p.term));
+        if let Some(text) = text {
+            self.copy_text(session_id, &text);
+            self.exit_copy(session_id, pane_id);
+        }
+    }
+
     fn set_drag(&mut self, session_id: u64, drag: Option<Drag>) {
         if let Some(s) = self.sessions.get_mut(&session_id) {
             s.drag = drag;
@@ -317,7 +422,7 @@ impl Server {
     /// its program did not ask for the mouse, or Alt is held.
     fn arcade_takes_mouse(&self, pane: u64, mods: Mods) -> bool {
         self.panes.get(&pane).is_some_and(|p| {
-            p.copy.is_some() || mods.alt || p.term.mouse_level() == MouseLevel::Off
+            p.copy.is_some() || mods.alt || mods.shift || p.term.mouse_level() == MouseLevel::Off
         })
     }
 
@@ -431,20 +536,10 @@ impl Server {
     }
 
     fn select_by_mouse(&mut self, session_id: u64, drag: Drag, to: (u16, u16)) {
+        let opened = self.open_copy_for_mouse(drag.pane);
         let Some(pane) = self.panes.get_mut(&drag.pane) else {
             return;
         };
-        let opened = pane.copy.is_none();
-        if opened {
-            let (cols, rows) = (pane.term.cols(), pane.term.rows());
-            pane.term.anchor_last_row();
-            pane.copy = Some(Copy::enter(
-                &pane.term,
-                pane.term.cursor_position(),
-                cols,
-                rows,
-            ));
-        }
         if let Some(copy) = pane.copy.as_mut() {
             // Once the selection began, its anchor stays on its line of the history while the view
             // moves; the cell of the press is only the anchor the first time.

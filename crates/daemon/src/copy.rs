@@ -93,6 +93,15 @@ pub struct Selection {
     pub col: u16,
 }
 
+/// What a selection made with the mouse grows by while it is dragged: cells, whole words (after
+/// a double click) or whole lines (after a triple click).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Char,
+    Word,
+    Line,
+}
+
 /// What a command asks of the code that called it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -164,6 +173,8 @@ pub struct Copy {
     pub search: Option<(String, bool)>,
     /// The view must be drawn again.
     pub dirty: bool,
+    /// What `extend_to` grows the selection by.
+    unit: Unit,
     /// A turn of the wheel opened copy mode (and nothing else has been done in it since): it
     /// closes by itself when the wheel brings the view back to the live screen.
     pub by_wheel: bool,
@@ -466,6 +477,7 @@ impl Copy {
             selection: None,
             search: None,
             dirty: true,
+            unit: Unit::Char,
             by_wheel: false,
             marks: Marks::default(),
             anchor: None,
@@ -594,13 +606,107 @@ impl Copy {
         self.follow(src);
         let last_row = self.rows.saturating_sub(1);
         let last_col = self.cols.saturating_sub(1);
-        self.go(
-            src,
-            self.top + usize::from(to.1.min(last_row)),
-            to.0.min(last_col),
-        );
+        let row = self.top + usize::from(to.1.min(last_row));
+        let col = to.0.min(last_col);
+        match (self.unit, self.selection) {
+            (Unit::Word, Some(sel)) => {
+                // The word the selection began with, whichever of its ends the anchor is on.
+                let line = self.line_at(src, sel.row);
+                let origin = self.word_bounds(src, sel.row, snap(&line, sel.col));
+                let line = self.line_at(src, row);
+                let here = self.word_bounds(src, row, snap(&line, col));
+                let (anchor, cursor) = if (row, col) < origin.0 {
+                    (origin.1, here.0)
+                } else {
+                    (origin.0, here.1)
+                };
+                self.selection = Some(Selection {
+                    kind: SelectionKind::Char,
+                    row: anchor.0,
+                    col: anchor.1,
+                });
+                self.go(src, cursor.0, cursor.1);
+            }
+            _ => self.go(src, row, col),
+        }
         self.by_wheel = false;
         self.remember(src);
+    }
+
+    /// Select what is at a cell of the view: the word (a double click) or the line (a triple
+    /// click) there. `extend_to` then grows the selection by whole words or lines.
+    pub fn select_unit<S: Source>(&mut self, src: &S, at: (u16, u16), unit: Unit) {
+        self.follow(src);
+        let last_row = self.rows.saturating_sub(1);
+        let last_col = self.cols.saturating_sub(1);
+        let row = self.top + usize::from(at.1.min(last_row));
+        let line = self.line_at(src, row);
+        let col = snap(&line, at.0.min(last_col));
+        match unit {
+            Unit::Char => {
+                self.selection = Some(Selection {
+                    kind: SelectionKind::Char,
+                    row,
+                    col,
+                });
+                self.go(src, row, col);
+            }
+            Unit::Word => {
+                let (from, to) = self.word_bounds(src, row, col);
+                self.selection = Some(Selection {
+                    kind: SelectionKind::Char,
+                    row: from.0,
+                    col: from.1,
+                });
+                self.go(src, to.0, to.1);
+            }
+            Unit::Line => {
+                self.selection = Some(Selection {
+                    kind: SelectionKind::Line,
+                    row,
+                    col,
+                });
+                self.go(src, row, col);
+            }
+        }
+        self.unit = unit;
+        self.by_wheel = false;
+        self.remember(src);
+    }
+
+    /// The first and the last cell of the word at a cell: the run of letters and digits, or of
+    /// punctuation, or of blanks that it is in, not going over the end of a line.
+    fn word_bounds<S: Source>(
+        &self,
+        src: &S,
+        row: usize,
+        col: u16,
+    ) -> ((usize, u16), (usize, u16)) {
+        let mut w = Walk::new(src, self.cols, row, col);
+        let class = w.class();
+        loop {
+            let (r, c) = (w.row, w.col);
+            if !w.prev() {
+                break;
+            }
+            if w.broke || w.class() != class {
+                w.goto(r, c);
+                break;
+            }
+        }
+        let first = (w.row, w.col);
+        w.goto(row, col);
+        loop {
+            let (r, c) = (w.row, w.col);
+            if !w.next() {
+                break;
+            }
+            if w.broke || w.class() != class {
+                w.goto(r, c);
+                break;
+            }
+        }
+        (first, (w.row, w.col))
     }
 
     /// While a selection is being dragged at an edge of the pane: move the view `lines` rows
@@ -633,6 +739,7 @@ impl Copy {
             self.top + usize::from(to.1.min(last_row)),
             to.0.min(last_col),
         );
+        self.unit = Unit::Char;
         self.by_wheel = false;
         self.remember(src);
     }
@@ -640,6 +747,7 @@ impl Copy {
     /// Run one command. The commands that end copy mode or copy something say so in the result.
     pub fn apply<S: Source>(&mut self, src: &S, command: CopyCommand) -> Outcome {
         self.by_wheel = false;
+        self.unit = Unit::Char;
         if let Some(message) = self.follow(src) {
             return Outcome::Message(message);
         }
@@ -726,6 +834,7 @@ impl Copy {
             }
             CopyCommand::SelectChar => self.toggle_selection(SelectionKind::Char),
             CopyCommand::SelectLine => self.toggle_selection(SelectionKind::Line),
+            CopyCommand::RectangleToggle => self.toggle_rectangle(),
             CopyCommand::Yank | CopyCommand::YankStay => {
                 let stay = command == CopyCommand::YankStay;
                 return match self.selected_text(src) {
@@ -834,7 +943,6 @@ impl Copy {
                     }
                 };
             }
-            CopyCommand::RectangleToggle => self.toggle_rectangle(),
             CopyCommand::Cancel => {
                 if self.selection.take().is_some() {
                     self.dirty = true;
@@ -964,6 +1072,7 @@ impl Copy {
         match self.selection.map(|s| s.kind) {
             Some(SelectionKind::Char) => CopyState::Visual,
             Some(SelectionKind::Line) => CopyState::VisualLine,
+            Some(SelectionKind::Rect) => CopyState::VisualBlock,
             None => CopyState::Normal,
         }
     }
@@ -1072,7 +1181,6 @@ impl Copy {
                     };
                     found.push(JumpMatch {
                         cells,
-            Some(SelectionKind::Rect) => CopyState::VisualBlock,
                         label_at,
                         label: None,
                     });
@@ -1155,6 +1263,39 @@ impl Copy {
             }),
         };
         self.dirty = true;
+    }
+
+    /// As tmux's `rectangle-toggle`: a selection of another kind becomes a rectangle with the same
+    /// anchor, a rectangle becomes a selection by character again, and with no selection one
+    /// begins as a rectangle.
+    fn toggle_rectangle(&mut self) {
+        self.selection = match self.selection {
+            Some(s) if s.kind == SelectionKind::Rect => Some(Selection {
+                kind: SelectionKind::Char,
+                ..s
+            }),
+            Some(s) => Some(Selection {
+                kind: SelectionKind::Rect,
+                ..s
+            }),
+            None => Some(Selection {
+                kind: SelectionKind::Rect,
+                row: self.row,
+                col: self.col,
+            }),
+        };
+        self.dirty = true;
+    }
+
+    /// The columns of a rectangle selection, first and last, whichever way it was made.
+    fn rect_columns(&self) -> Option<(usize, usize)> {
+        let sel = self.selection?;
+        (sel.kind == SelectionKind::Rect).then(|| {
+            (
+                usize::from(sel.col.min(self.col)),
+                usize::from(sel.col.max(self.col)),
+            )
+        })
     }
 
     fn word_next<S: Source>(&self, src: &S) -> (usize, u16) {
@@ -1265,39 +1406,6 @@ impl Copy {
                 } else {
                     found.iter().rev().find(|(from, _)| *from < self.col)
                 }
-    /// As tmux's `rectangle-toggle`: a selection of another kind becomes a rectangle with the same
-    /// anchor, a rectangle becomes a selection by character again, and with no selection one
-    /// begins as a rectangle.
-    fn toggle_rectangle(&mut self) {
-        self.selection = match self.selection {
-            Some(s) if s.kind == SelectionKind::Rect => Some(Selection {
-                kind: SelectionKind::Char,
-                ..s
-            }),
-            Some(s) => Some(Selection {
-                kind: SelectionKind::Rect,
-                ..s
-            }),
-            None => Some(Selection {
-                kind: SelectionKind::Rect,
-                row: self.row,
-                col: self.col,
-            }),
-        };
-        self.dirty = true;
-    }
-
-    /// The columns of a rectangle selection, first and last, whichever way it was made.
-    fn rect_columns(&self) -> Option<(usize, usize)> {
-        let sel = self.selection?;
-        (sel.kind == SelectionKind::Rect).then(|| {
-            (
-                usize::from(sel.col.min(self.col)),
-                usize::from(sel.col.max(self.col)),
-            )
-        })
-    }
-
             } else if step == total {
                 // Back at the start row: the part the first look left out.
                 if forward {
@@ -1351,6 +1459,23 @@ impl Copy {
     pub fn selected_text<S: Source>(&self, src: &S) -> Option<String> {
         let (r1, c1, r2, c2) = self.selection_span(src)?;
         let mut out = String::new();
+        if let Some((lo, hi)) = self.rect_columns() {
+            // A wide character is taken when its first half is inside the columns, so one cut
+            // by the left edge is left out (its second half draws nothing and has no text).
+            let pieces: Vec<String> = (r1..=r2)
+                .map(|row| {
+                    let line = self.line_at(src, row);
+                    let to = (hi + 1).min(line.cells.len());
+                    let piece = if lo < to {
+                        cells_text(&line.cells[lo..to])
+                    } else {
+                        String::new()
+                    };
+                    piece.trim_end().to_string()
+                })
+                .collect();
+            return Some(pieces.join("\n"));
+        }
         for row in r1..=r2 {
             let line = self.line_at(src, row);
             let from = if row == r1 { usize::from(c1) } else { 0 };
@@ -1459,23 +1584,6 @@ impl Copy {
                     for (from, to) in matches_in(&line, pattern) {
                         for cell in &mut line.cells[usize::from(from)..usize::from(to)] {
                             cell.style = mark;
-        if let Some((lo, hi)) = self.rect_columns() {
-            // A wide character is taken when its first half is inside the columns, so one cut
-            // by the left edge is left out (its second half draws nothing and has no text).
-            let pieces: Vec<String> = (r1..=r2)
-                .map(|row| {
-                    let line = self.line_at(src, row);
-                    let to = (hi + 1).min(line.cells.len());
-                    let piece = if lo < to {
-                        cells_text(&line.cells[lo..to])
-                    } else {
-                        String::new()
-                    };
-                    piece.trim_end().to_string()
-                })
-                .collect();
-            return Some(pieces.join("\n"));
-        }
                         }
                     }
                 }
@@ -2736,7 +2844,6 @@ mod tests {
         assert_eq!(view[1][0].style, mark);
         assert_eq!(view[1][3].style, Style::default());
     }
-}
 
     fn marked_columns(c: &Copy, src: &Rows, row: usize) -> Vec<usize> {
         let mark = theme::style(Role::Selection);
@@ -2821,3 +2928,55 @@ mod tests {
         run(&mut c, &src, &[CopyCommand::RectangleToggle]);
         assert_eq!(c.selected_text(&src).unwrap(), "bcd\njkl");
     }
+
+    #[test]
+    fn selecting_a_word_takes_the_run_it_is_in_and_a_line_takes_the_whole_line() {
+        let src = rows(&["foo-bar qx", "next"]);
+        let mut c = copy_at(&src, 0, 0);
+        c.select_unit(&src, (5, 0), Unit::Word);
+        assert_eq!(c.selected_text(&src).unwrap(), "bar");
+        c.select_unit(&src, (3, 0), Unit::Word);
+        assert_eq!(c.selected_text(&src).unwrap(), "-");
+        c.select_unit(&src, (0, 0), Unit::Line);
+        assert_eq!(c.selected_text(&src).unwrap(), "foo-bar qx");
+        assert_eq!(c.state(), crate::status::CopyState::VisualLine);
+    }
+
+    #[test]
+    fn a_word_is_not_cut_at_the_end_of_a_row_the_terminal_broke_and_is_cut_at_a_line() {
+        let src = rows(&["abc defghi", "+jkl mno", "pqr"]);
+        let mut c = copy_at(&src, 0, 0);
+        c.select_unit(&src, (5, 0), Unit::Word);
+        assert_eq!(c.selected_text(&src).unwrap(), "defghijkl");
+        c.select_unit(&src, (1, 2), Unit::Word);
+        assert_eq!(c.selected_text(&src).unwrap(), "pqr");
+    }
+
+    #[test]
+    fn dragging_after_a_double_click_grows_by_whole_words_in_both_directions() {
+        let src = rows(&["aa bb cc dd"]);
+        let mut c = copy_at(&src, 0, 0);
+        c.select_unit(&src, (4, 0), Unit::Word);
+        assert_eq!(c.selected_text(&src).unwrap(), "bb");
+        c.extend_to(&src, (7, 0));
+        assert_eq!(c.selected_text(&src).unwrap(), "bb cc");
+        c.extend_to(&src, (0, 0));
+        assert_eq!(c.selected_text(&src).unwrap(), "aa bb");
+        c.extend_to(&src, (5, 0));
+        assert_eq!(c.selected_text(&src).unwrap(), "bb");
+    }
+
+    #[test]
+    fn dragging_after_a_triple_click_grows_by_whole_lines_and_a_key_ends_that() {
+        let src = rows(&["one", "two", "three", "four"]);
+        let mut c = copy_at(&src, 1, 0);
+        c.select_unit(&src, (1, 1), Unit::Line);
+        c.extend_to(&src, (0, 2));
+        assert_eq!(c.selected_text(&src).unwrap(), "two\nthree");
+        c.extend_to(&src, (0, 0));
+        assert_eq!(c.selected_text(&src).unwrap(), "one\ntwo");
+        run(&mut c, &src, &[CopyCommand::SelectChar]);
+        c.extend_to(&src, (1, 3));
+        assert_eq!(c.selected_text(&src).unwrap(), "wo\nthree\nfo");
+    }
+}

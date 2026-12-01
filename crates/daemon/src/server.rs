@@ -527,6 +527,8 @@ struct Session {
     pane_numbers: Option<numbers::PaneNumbers>,
     /// A mouse button held down since a press in a pane.
     drag: Option<mouse::Drag>,
+    /// The last left press that Arcade took, to tell a double and a triple click.
+    last_click: Option<mouse::Click>,
     /// A divider held with the mouse since a press on it: the window it is in, and which divider.
     divider_drag: Option<(u64, crate::layout::DividerHandle)>,
     /// A window whose layout moved while a divider was dragged: its panes are given their new
@@ -651,6 +653,7 @@ impl Session {
             picker: None,
             pane_numbers: None,
             drag: None,
+            last_click: None,
             divider_drag: None,
             sizes_stale: None,
             tree: None,
