@@ -616,3 +616,25 @@ fn the_mouse_on_a_divider_is_not_sent_to_the_programs_beside_it() {
         client.screen_text()
     );
 }
+
+/// Shift takes the presses, drags and releases from a program that asked for the mouse, and
+/// nothing else: the wheel (a mouse with a plain wheel sends sideways scrolling with Shift) and
+/// the moving of the pointer still go to the program.
+#[test]
+fn shift_does_not_take_the_wheel_or_the_moving_from_a_program_that_asked_for_the_mouse() {
+    let daemon = TestDaemon::start();
+    let mut client = client(&daemon);
+    mouse_program(&mut client, "1003h\\033[?1006h");
+    // Wheel up, wheel left and wheel right, each with Shift (4), and a move with Shift.
+    report(&mut client, 64 + 4, 3, 3, false);
+    report(&mut client, 66 + 4, 3, 3, false);
+    report(&mut client, 67 + 4, 3, 3, false);
+    report(&mut client, 35 + 4, 5, 3, false);
+    wait_screen_has(&mut client, "^[[<68;4;4M^[[<70;4;4M^[[<71;4;4M^[[<39;6;4M");
+    assert!(!in_copy_mode_now(&mut client), "{}", client.screen_text());
+}
+
+fn in_copy_mode_now(client: &mut TestClient) -> bool {
+    quiet(client);
+    is_copy(&bar(client))
+}

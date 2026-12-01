@@ -125,6 +125,15 @@ fn clamp_into(rect: Rect, x: u16, y: u16) -> (u16, u16) {
     )
 }
 
+/// Shift takes the presses, drags and releases from a program that asked for the mouse; the wheel
+/// and the moving of the pointer are the program's unless Alt is held.
+fn without_shift(mods: Mods) -> Mods {
+    Mods {
+        shift: false,
+        ..mods
+    }
+}
+
 impl Server {
     pub(super) fn handle_mouse(&mut self, session_id: u64, m: Mouse) {
         // A press ends the numbers over the panes, and is not given to what is under them.
@@ -273,14 +282,14 @@ impl Server {
             }
             MouseKind::Move => {
                 if let Some((pane, rect)) = hit
-                    && (locked || in_popup || !self.arcade_takes_mouse(pane, m.mods))
+                    && (locked || in_popup || !self.arcade_takes_mouse(pane, without_shift(m.mods)))
                 {
                     self.forward_mouse(pane, m, (m.x - rect.x, m.y - rect.y));
                 }
             }
             MouseKind::Wheel(direction) => {
                 let Some((pane, rect)) = hit else { return };
-                if locked || in_popup || !self.arcade_takes_mouse(pane, m.mods) {
+                if locked || in_popup || !self.arcade_takes_mouse(pane, without_shift(m.mods)) {
                     self.forward_mouse(pane, m, (m.x - rect.x, m.y - rect.y));
                 } else {
                     match direction {
