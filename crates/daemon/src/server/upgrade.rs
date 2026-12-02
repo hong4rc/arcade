@@ -793,6 +793,7 @@ impl Server {
                     close_after_flush: false,
                     read_pending: false,
                     gone: false,
+                    write_retry: None,
                     host_keyboard: None,
                 },
             );

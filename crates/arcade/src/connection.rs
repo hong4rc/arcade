@@ -1,6 +1,6 @@
 //! Talking to the daemon: connecting, starting it when needed, the handshake.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -11,6 +11,10 @@ use arcade_daemon::stage_count;
 #[cfg(feature = "stage-timing")]
 use arcade_daemon::stage_mark;
 use arcade_proto::{ClientMessage, Decoder, PROTOCOL_VERSION, ServerMessage, encode};
+
+/// How long a message to the daemon waits while the system has no memory for it, before the
+/// client gives up on the daemon.
+const SEND_PATIENCE: Duration = Duration::from_secs(5);
 
 pub enum ConnectError {
     /// Nothing listens on the socket.
@@ -51,10 +55,11 @@ impl Connection {
         if matches!(message, ClientMessage::Input(_)) {
             arcade_daemon::stage_mark!(ClientBeforeWrite);
         }
-        let sent = self
-            .stream
-            .write_all(&bytes)
-            .map_err(|e| format!("lost the server: {e}"));
+        // A moment when the system has no memory for the write is waited out, not taken for a
+        // lost daemon.
+        let sent =
+            arcade_daemon::sockio::write_all_patiently(&mut self.stream, &bytes, SEND_PATIENCE)
+                .map_err(|e| format!("lost the server: {e}"));
         #[cfg(feature = "stage-timing")]
         if matches!(message, ClientMessage::Input(_)) {
             stage_mark!(ClientKeySent);

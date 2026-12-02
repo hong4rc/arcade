@@ -720,6 +720,9 @@ struct Client {
     close_after_flush: bool,
     read_pending: bool,
     gone: bool,
+    /// When to try a write again that the system had no memory for (see `sockio`): no event says
+    /// when memory is back.
+    write_retry: Option<Instant>,
     /// What this client's terminal can send, once it answered; kept when the client moves to
     /// another session, so the question is asked once for each time a client attaches.
     host_keyboard: Option<crate::keytools::Host>,
@@ -1132,6 +1135,11 @@ impl Server {
         if let Some(t) = self.waits_deadline() {
             consider(t);
         }
+        for c in self.clients.values() {
+            if let Some(t) = c.write_retry {
+                consider(t);
+            }
+        }
         if let Some(t) = self.pane_numbers_due() {
             consider(t);
         }
@@ -1296,6 +1304,7 @@ impl Server {
                             host_keyboard: None,
                             read_pending: false,
                             gone: false,
+                            write_retry: None,
                         },
                     );
                     self.log.line(&format!("client {} connected", token.0));
@@ -1329,6 +1338,8 @@ impl Server {
         let Some(client) = self.clients.get_mut(&id) else {
             return;
         };
+        client.write_retry = None;
+        let mut lost = None;
         while client.out_pos < client.out.len() && !client.gone {
             stage_count!(Write);
             match client.stream.write(&client.out[client.out_pos..]) {
@@ -1337,9 +1348,19 @@ impl Server {
                     client.out_pos += n;
                     stage_mark!(DaemonSocketWritten);
                 }
-                Err(e) if would_block(&e) => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => client.gone = true,
+                Err(e) => match crate::sockio::classify(&e) {
+                    crate::sockio::WriteFailure::Again => {}
+                    crate::sockio::WriteFailure::Full => break,
+                    // The system is short of memory for a moment; the client is still there.
+                    crate::sockio::WriteFailure::NoMemory => {
+                        client.write_retry = Some(Instant::now() + crate::sockio::NO_BUFFER_RETRY);
+                        break;
+                    }
+                    crate::sockio::WriteFailure::Closed => {
+                        client.gone = true;
+                        lost = Some(e);
+                    }
+                },
             }
         }
         if client.out_pos >= client.out.len() {
@@ -1351,6 +1372,11 @@ impl Server {
         } else if client.out_pos > 64 * 1024 {
             client.out.drain(..client.out_pos);
             client.out_pos = 0;
+        }
+        // The log says why a client went that did not leave by itself.
+        if let Some(e) = lost {
+            self.log
+                .line(&format!("client {id} lost: writing to it failed: {e}"));
         }
     }
 
@@ -1364,6 +1390,7 @@ impl Server {
         }
         let mut messages = Vec::new();
         let mut protocol_error = None;
+        let mut read_failed = None;
         {
             let Some(client) = self.clients.get_mut(&id) else {
                 return;
@@ -1398,8 +1425,9 @@ impl Server {
                     }
                     Err(e) if would_block(&e) => break,
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(_) => {
+                    Err(e) => {
                         client.gone = true;
+                        read_failed = Some(e);
                         break;
                     }
                 }
@@ -1417,6 +1445,10 @@ impl Server {
             }
         }
         stage_mark!(DaemonDecoded);
+        if let Some(e) = read_failed {
+            self.log
+                .line(&format!("client {id} lost: reading from it failed: {e}"));
+        }
         for message in messages {
             if self.clients.get(&id).is_none_or(|c| c.gone) {
                 break;

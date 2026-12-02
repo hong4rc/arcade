@@ -53,6 +53,7 @@ mod sendkeys;
 mod server;
 mod shellmarks;
 mod snapshot;
+pub mod sockio;
 #[cfg(feature = "stage-timing")]
 pub mod stage;
 mod status;
