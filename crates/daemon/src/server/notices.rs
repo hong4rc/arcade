@@ -532,7 +532,11 @@ impl Server {
         let limits = self.command_limits();
         pane.command
             .running_since
-            .filter(|_| !pane.command.running_shown && !limits.running_after.is_zero())
+            .filter(|_| {
+                !pane.command.running_shown
+                    && !pane.command.reports_itself
+                    && !limits.running_after.is_zero()
+            })
             .map(|t| t + limits.running_after)
     }
 

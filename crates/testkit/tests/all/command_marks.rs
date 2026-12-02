@@ -83,6 +83,32 @@ fn a_command_shows_as_running_only_after_its_time_and_not_without_marks() {
 }
 
 #[test]
+fn a_program_that_reports_its_own_progress_is_not_shown_as_running_while_it_waits() {
+    // A coding agent: started by the shell (mark `C`), it runs for hours and says itself when it
+    // works (progress state 3) and when it stops (state 0).
+    let (_daemon, mut client) = start(
+        1,
+        0,
+        "mark C; sleep 2; printf '\\033]9;4;3;\\033\\\\'; sleep 1; \
+         printf '\\033]9;4;0;\\033\\\\'",
+        false,
+    );
+    // Before its first report it is a command like any other.
+    assert!(has(&mut client, RUNNING), "{}", bar(&client));
+    // Once it has said it stopped working, nothing is shown, though its command still runs.
+    assert!(
+        client.wait_until(WAIT, |c| !bar(c).contains(RUNNING)),
+        "{}",
+        bar(&client)
+    );
+    assert!(
+        never(&mut client, &[RUNNING], Duration::from_secs(3)),
+        "{}",
+        bar(&client)
+    );
+}
+
+#[test]
 fn a_long_command_that_ends_out_of_sight_leaves_its_result_until_the_pane_is_looked_at() {
     // Ends with an error after two seconds, in a window that is not shown.
     let (daemon, mut client) = start(0, 1, "mark C; sleep 2; mark 'D;1'", true);

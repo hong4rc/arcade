@@ -2211,6 +2211,9 @@ impl Server {
                             .and_then(|_| pty::foreground_group(pane.master.as_raw_fd()))
                             .filter(|g| *g != pane.pid);
                         pane.progress_seq += 1;
+                        // A program that reports its own state is not told as running only
+                        // because its command has not ended.
+                        pane.command.program_reported();
                         progress_changed = true;
                     }
                     TermEvent::Graphics(command) => {

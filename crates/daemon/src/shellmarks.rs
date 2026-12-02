@@ -164,6 +164,10 @@ pub struct Track {
     pub running_since: Option<Instant>,
     /// The running mark has been shown on the tab (the time it takes has passed).
     pub running_shown: bool,
+    /// The command that runs now has made a progress report of its own (`OSC 9;4`): it says
+    /// itself when it works and when it waits, so that it runs is no longer told. A coding agent
+    /// runs for hours, most of it waiting for you.
+    pub reports_itself: bool,
     /// How a command that took long ended while nobody looked at the pane: `true` for exit code
     /// 0. Stays until the pane is looked at, a key is typed into it, or another command starts.
     pub finished: Option<bool>,
@@ -187,6 +191,7 @@ impl Track {
                 let changed = self.finished.take().is_some();
                 self.running_since = Some(now);
                 self.running_shown = false;
+                self.reports_itself = false;
                 changed
             }
             Mark::CommandEnd(code) => self.end(now, Some(code.unwrap_or(0) == 0), seen, limits),
@@ -200,7 +205,8 @@ impl Track {
         let Some(since) = self.running_since.take() else {
             return false;
         };
-        let shown = std::mem::take(&mut self.running_shown);
+        let shown = std::mem::take(&mut self.running_shown) && !self.reports_itself;
+        self.reports_itself = false;
         let long = !limits.finished_after.is_zero()
             && now.saturating_duration_since(since) >= limits.finished_after;
         if let (true, false, Some(ok)) = (long, seen, ok) {
@@ -210,9 +216,20 @@ impl Track {
         shown
     }
 
+    /// The program in the pane made a progress report. Returns whether what the tab shows
+    /// changed: the running mark of its command, if it was shown, goes.
+    pub fn program_reported(&mut self) -> bool {
+        if self.running_since.is_none() || self.reports_itself {
+            return false;
+        }
+        self.reports_itself = true;
+        self.running_shown
+    }
+
     /// Whether the running mark shows at `now`.
     pub fn is_running(&self, now: Instant, limits: Thresholds) -> bool {
         !limits.running_after.is_zero()
+            && !self.reports_itself
             && self
                 .running_since
                 .is_some_and(|t| now.saturating_duration_since(t) >= limits.running_after)
@@ -343,6 +360,30 @@ mod tests {
         track.mark(Mark::CommandStart, at(110), false, LIMITS);
         track.mark(Mark::PromptStart, at(150), false, LIMITS);
         assert!(track.running_since.is_none() && track.finished.is_none());
+    }
+
+    #[test]
+    fn a_command_that_reports_its_own_progress_is_not_told_as_running() {
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        let mut track = Track::default();
+        // A report with no command under way (a program started before the marks) changes
+        // nothing.
+        assert!(!track.program_reported());
+        track.mark(Mark::CommandStart, at(0), false, LIMITS);
+        assert!(track.is_running(at(5), LIMITS));
+        track.running_shown = true;
+        // Its first report takes the shown mark away; later ones change nothing more.
+        assert!(track.program_reported());
+        assert!(!track.program_reported());
+        assert!(!track.is_running(at(3600), LIMITS));
+        // When it ends, its result is still left on a pane out of sight.
+        track.mark(Mark::CommandEnd(Some(0)), at(3600), false, LIMITS);
+        assert_eq!(track.finished, Some(true));
+        assert!(!track.reports_itself);
+        // The next command is told as running again until it reports.
+        track.mark(Mark::CommandStart, at(3700), false, LIMITS);
+        assert!(track.is_running(at(3705), LIMITS));
     }
 
     #[test]
