@@ -11,7 +11,13 @@ fn config() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("arc-finished-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("config.toml");
-    std::fs::write(&file, "[status]\nfinished-after = 1\n").unwrap();
+    // Some of these read the mark on the tab of the window in view: it shows there only with the
+    // quiet current tab off.
+    std::fs::write(
+        &file,
+        "[status]\nfinished-after = 1\nquiet-current-tab = false\n",
+    )
+    .unwrap();
     file
 }
 

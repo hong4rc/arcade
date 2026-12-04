@@ -52,6 +52,7 @@ pub(super) fn window_command(
 ) -> Option<status::CommandMark> {
     let limits = crate::shellmarks::Thresholds {
         running_after: config.command_running_after,
+        running_quiet: config.command_running_quiet,
         finished_after: config.command_finished_after,
     };
     let now = Instant::now();
@@ -97,28 +98,34 @@ fn status_info(
         tabs: s
             .windows
             .iter()
-            .map(|w| Tab {
-                number: w.number,
-                text: tab_text(config, panes, w),
-                current: w.id == s.current,
-                zoomed: w.zoomed,
-                piped: w
-                    .layout
-                    .rects()
-                    .into_iter()
-                    .any(|(p, _)| panes.get(&p).is_some_and(|p| p.pipe.is_some())),
-                notice: config
-                    .notification
-                    .tab_mark
-                    .then(|| notices.highest(w.layout.rects().into_iter().map(|(p, _)| p)))
-                    .flatten(),
-                progress: panes.get(&w.focus).and_then(|p| p.progress).or_else(|| {
-                    w.layout
+            .map(|w| {
+                let mut tab = Tab {
+                    number: w.number,
+                    text: tab_text(config, panes, w),
+                    current: w.id == s.current,
+                    zoomed: w.zoomed,
+                    piped: w
+                        .layout
                         .rects()
                         .into_iter()
-                        .find_map(|(p, _)| panes.get(&p).and_then(|p| p.progress))
-                }),
-                command: window_command(config, panes, w),
+                        .any(|(p, _)| panes.get(&p).is_some_and(|p| p.pipe.is_some())),
+                    notice: config
+                        .notification
+                        .tab_mark
+                        .then(|| notices.highest(w.layout.rects().into_iter().map(|(p, _)| p)))
+                        .flatten(),
+                    progress: panes.get(&w.focus).and_then(|p| p.progress).or_else(|| {
+                        w.layout
+                            .rects()
+                            .into_iter()
+                            .find_map(|(p, _)| panes.get(&p).and_then(|p| p.progress))
+                    }),
+                    command: window_command(config, panes, w),
+                };
+                if tab.current && config.quiet_current_tab {
+                    crate::status::keep_only_wanted(&mut tab);
+                }
+                tab
             })
             .collect(),
         right: String::new(),

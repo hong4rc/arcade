@@ -432,6 +432,7 @@ impl Server {
     pub(super) fn command_limits(&self) -> crate::shellmarks::Thresholds {
         crate::shellmarks::Thresholds {
             running_after: self.config.command_running_after,
+            running_quiet: self.config.command_running_quiet,
             finished_after: self.config.command_finished_after,
         }
     }
@@ -527,31 +528,25 @@ impl Server {
         }
     }
 
-    /// When the running mark of `pane` is to show, if it has not yet.
-    pub(super) fn running_mark_due(&self, pane: &Pane) -> Option<Instant> {
-        let limits = self.command_limits();
-        pane.command
-            .running_since
-            .filter(|_| {
-                !pane.command.running_shown
-                    && !pane.command.reports_itself
-                    && !limits.running_after.is_zero()
-            })
-            .map(|t| t + limits.running_after)
+    /// When the running mark of `pane` is next to come or go.
+    pub(super) fn running_mark_due(&self, pane: &Pane, now: Instant) -> Option<Instant> {
+        pane.command.running_change_due(now, self.command_limits())
     }
 
-    /// The panes whose command has now run long enough to show: their bars are drawn again.
+    /// The panes whose command now shows as running, or no longer does (it has run long enough,
+    /// printed again, or been quiet too long): their bars are drawn again.
     pub(super) fn wake_running_marks(&mut self) {
         let now = Instant::now();
+        let limits = self.command_limits();
         let due: Vec<u64> = self
             .panes
             .iter()
-            .filter(|(_, p)| self.running_mark_due(p).is_some_and(|t| t <= now))
+            .filter(|(_, p)| self.running_mark_due(p, now).is_some_and(|t| t <= now))
             .map(|(id, _)| *id)
             .collect();
         for id in due {
             if let Some(p) = self.panes.get_mut(&id) {
-                p.command.running_shown = true;
+                p.command.running_shown = p.command.is_running(now, limits);
             }
             self.bar_changed(id);
         }

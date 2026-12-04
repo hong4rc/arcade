@@ -43,16 +43,23 @@ pub struct Scanner {
 }
 
 impl Scanner {
-    /// Add `bytes`, and push the marks they hold on `out`.
+    /// Add `bytes`, and push the marks they hold on `out`. Returns whether anything but marks
+    /// comes after the last mark that ended in them (all of them when none ended): what the
+    /// program printed after the marks, so that the start of a command and the output of the
+    /// command that follows it in the same read are told apart from a start alone.
     ///
     /// Most output holds no mark, so while none is under way the bytes are only searched for the
     /// four bytes that start one (`ESC ] 133 ;`) with a fast substring search, and nothing is
     /// looked at one by one; only the text of a mark itself goes through the state machine.
-    pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<Mark>) {
+    pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<Mark>) -> bool {
         let mut i = 0;
+        let mut after_marks = 0;
         while i < bytes.len() {
             if self.state != State::Ground {
                 i += self.feed_mark_text(&bytes[i..], out);
+                if self.state == State::Ground {
+                    after_marks = i;
+                }
                 continue;
             }
             let rest = &bytes[i..];
@@ -85,10 +92,11 @@ impl Scanner {
                     {
                         self.start.extend_from_slice(&START[..k]);
                     }
-                    return;
+                    return after_marks < bytes.len();
                 }
             }
         }
+        after_marks < bytes.len()
     }
 
     fn begin_mark_text(&mut self) {
@@ -162,8 +170,10 @@ pub struct Track {
     pub scanner: Scanner,
     /// When the command that runs now started (mark `C`), until its end.
     pub running_since: Option<Instant>,
-    /// The running mark has been shown on the tab (the time it takes has passed).
+    /// The running mark is shown on the tab now (as far as the bar was last told).
     pub running_shown: bool,
+    /// When the command that runs now last printed something (none yet: `None`).
+    pub last_output: Option<Instant>,
     /// The command that runs now has made a progress report of its own (`OSC 9;4`): it says
     /// itself when it works and when it waits, so that it runs is no longer told. A coding agent
     /// runs for hours, most of it waiting for you.
@@ -178,6 +188,10 @@ pub struct Track {
 pub struct Thresholds {
     /// How long a command runs before the tab says so.
     pub running_after: Duration,
+    /// How long a command may print nothing and still be told as running; zero tells it
+    /// whatever it prints. A program that waits (`caffeinate`, an idle ssh or editor) prints
+    /// nothing, and is not shown as running.
+    pub running_quiet: Duration,
     /// How long a command has to run for its end to be left on the tab of a pane out of sight.
     pub finished_after: Duration,
 }
@@ -191,6 +205,7 @@ impl Track {
                 let changed = self.finished.take().is_some();
                 self.running_since = Some(now);
                 self.running_shown = false;
+                self.last_output = None;
                 self.reports_itself = false;
                 changed
             }
@@ -207,6 +222,7 @@ impl Track {
         };
         let shown = std::mem::take(&mut self.running_shown) && !self.reports_itself;
         self.reports_itself = false;
+        self.last_output = None;
         let long = !limits.finished_after.is_zero()
             && now.saturating_duration_since(since) >= limits.finished_after;
         if let (true, false, Some(ok)) = (long, seen, ok) {
@@ -226,13 +242,53 @@ impl Track {
         self.running_shown
     }
 
-    /// Whether the running mark shows at `now`.
+    /// The program in the pane printed something at `now`.
+    pub fn printed(&mut self, now: Instant) {
+        if self.running_since.is_some() {
+            self.last_output = Some(now);
+        }
+    }
+
+    /// Whether the running mark shows at `now`: the command has run for `running_after`, says
+    /// nothing of itself, and printed something in the last `running_quiet`.
     pub fn is_running(&self, now: Instant, limits: Thresholds) -> bool {
         !limits.running_after.is_zero()
             && !self.reports_itself
             && self
                 .running_since
                 .is_some_and(|t| now.saturating_duration_since(t) >= limits.running_after)
+            && (limits.running_quiet.is_zero()
+                || self
+                    .last_output
+                    .is_some_and(|t| now.saturating_duration_since(t) < limits.running_quiet))
+    }
+
+    /// When the running mark is next to come or go, against what the bar was last told
+    /// (`running_shown`): `now` when it differs already. `None` when nothing but new output
+    /// can change it.
+    pub fn running_change_due(&self, now: Instant, limits: Thresholds) -> Option<Instant> {
+        let since = self
+            .running_since
+            .filter(|_| !self.reports_itself && !limits.running_after.is_zero())?;
+        if self.is_running(now, limits) != self.running_shown {
+            return Some(now);
+        }
+        let quiet = limits.running_quiet;
+        if self.running_shown {
+            // It goes when the command has printed nothing for long enough.
+            return (!quiet.is_zero())
+                .then(|| self.last_output.map(|t| t + quiet))
+                .flatten();
+        }
+        let at = since + limits.running_after;
+        if at <= now {
+            // Long enough, but quiet: only new output brings the mark.
+            return None;
+        }
+        if quiet.is_zero() {
+            return Some(at);
+        }
+        self.last_output.filter(|t| *t + quiet > at).map(|_| at)
     }
 }
 
@@ -259,10 +315,99 @@ mod tests {
         out
     }
 
+    /// The times of the tests before the quiet rule: a command is told as running whatever it
+    /// prints.
     const LIMITS: Thresholds = Thresholds {
         running_after: Duration::from_secs(2),
+        running_quiet: Duration::ZERO,
         finished_after: Duration::from_secs(10),
     };
+
+    const QUIET: Thresholds = Thresholds {
+        running_quiet: Duration::from_secs(30),
+        ..LIMITS
+    };
+
+    #[test]
+    fn the_scanner_tells_output_after_the_last_mark_from_marks_alone() {
+        let mut scanner = Scanner::default();
+        let mut out = Vec::new();
+        // The start of a command alone, as `caffeinate` leaves it: nothing printed after it.
+        assert!(!scanner.feed(b"\x1b]133;C\x1b\\", &mut out));
+        // The start and the command's first output in one read.
+        assert!(scanner.feed(b"\x1b]133;C\x07hello\r\n", &mut out));
+        // Plain output.
+        assert!(scanner.feed(b"more\r\n", &mut out));
+        // Output, then a mark that ends the read.
+        assert!(!scanner.feed(b"echo\r\n\x1b]133;C\x07", &mut out));
+        // A mark cut in two between reads: the second read ends it with nothing after.
+        assert!(scanner.feed(b"x\x1b]133;", &mut out));
+        assert!(!scanner.feed(b"C\x07", &mut out));
+        assert_eq!(out.len(), 4);
+    }
+
+    #[test]
+    fn a_command_that_prints_nothing_is_not_told_as_running() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut track = Track::default();
+        track.mark(Mark::CommandStart, t0, false, QUIET);
+        // `caffeinate`: it runs for ever and prints nothing, so the mark never comes and no
+        // timer is asked for.
+        assert!(!track.is_running(at(5), QUIET));
+        assert!(!track.is_running(at(3600), QUIET));
+        assert_eq!(track.running_change_due(at(0), QUIET), None);
+        assert_eq!(track.running_change_due(at(5), QUIET), None);
+    }
+
+    #[test]
+    fn a_command_is_running_while_it_prints_and_stops_being_after_a_quiet_spell() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut track = Track::default();
+        track.mark(Mark::CommandStart, t0, false, QUIET);
+        track.printed(at(1));
+        // Printed within the quiet time: the mark comes once the command has run two seconds.
+        assert!(!track.is_running(at(1), QUIET));
+        assert_eq!(track.running_change_due(at(1), QUIET), Some(at(2)));
+        assert!(track.is_running(at(2), QUIET));
+        assert_eq!(track.running_change_due(at(2), QUIET), Some(at(2)));
+        track.running_shown = true;
+        // Shown: it goes 30 seconds after the last output.
+        assert_eq!(track.running_change_due(at(2), QUIET), Some(at(31)));
+        assert!(track.is_running(at(30), QUIET));
+        assert!(!track.is_running(at(31), QUIET));
+        assert_eq!(track.running_change_due(at(31), QUIET), Some(at(31)));
+        track.running_shown = false;
+        assert_eq!(track.running_change_due(at(31), QUIET), None);
+        // It prints again: the mark is back at once.
+        track.printed(at(100));
+        assert!(track.is_running(at(100), QUIET));
+        assert_eq!(track.running_change_due(at(100), QUIET), Some(at(100)));
+        // A new command starts with nothing printed.
+        track.mark(Mark::CommandEnd(Some(0)), at(101), true, QUIET);
+        track.mark(Mark::CommandStart, at(102), false, QUIET);
+        assert_eq!(track.last_output, None);
+        assert!(!track.is_running(at(110), QUIET));
+        // Output between commands (the prompt, what is typed) is not the command's.
+        let mut idle = Track::default();
+        idle.printed(at(1));
+        assert_eq!(idle.last_output, None);
+    }
+
+    #[test]
+    fn a_quiet_long_command_still_leaves_its_end_on_the_tab() {
+        let t0 = Instant::now();
+        let mut track = Track::default();
+        track.mark(Mark::CommandStart, t0, false, QUIET);
+        assert!(track.mark(
+            Mark::CommandEnd(Some(0)),
+            t0 + Duration::from_secs(60),
+            false,
+            QUIET
+        ));
+        assert_eq!(track.finished, Some(true));
+    }
 
     #[test]
     fn the_four_marks_are_found_with_either_ending_and_the_exit_code() {
@@ -391,6 +536,7 @@ mod tests {
         let t0 = Instant::now();
         let off = Thresholds {
             running_after: Duration::ZERO,
+            running_quiet: Duration::ZERO,
             finished_after: Duration::ZERO,
         };
         let mut track = Track::default();

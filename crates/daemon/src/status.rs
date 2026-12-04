@@ -376,6 +376,16 @@ pub fn status_mark(tab: &Tab) -> Option<Mark> {
         .min_by_key(|m| m.rank())
 }
 
+/// Leave on `tab` only what wants you: a notification of class approval, input or error, a
+/// failed progress report, a command that ended with an error. For the tab of the window you are
+/// in (`[status] quiet-current-tab`): the rest says what you are looking at already, and the tab
+/// keeps its number still instead of taking turns with a symbol.
+pub fn keep_only_wanted(tab: &mut Tab) {
+    tab.notice = tab.notice.filter(|c| *c != Class::Info);
+    tab.progress = tab.progress.filter(|p| p.state == 2);
+    tab.command = tab.command.filter(|c| *c == CommandMark::FinishedWithError);
+}
+
 /// The symbol of a mark and what colours it. Something running (a progress report with no
 /// amount, a command) has one symbol.
 fn mark_parts(mark: Mark) -> (&'static str, theme::Tint) {
@@ -1371,7 +1381,7 @@ mod tests {
     }
 
     #[test]
-    fn the_current_tab_is_the_lighter_block_in_both_tab_styles() {
+    fn the_current_tab_is_the_accent_block_in_both_tab_styles() {
         for tab_style in [TabStyle::Pill, TabStyle::Flat] {
             let mut i = info();
             i.style = tab_style;
@@ -1385,13 +1395,12 @@ mod tests {
             );
             assert_eq!(at("sh"), theme::style(Role::PillName), "{tab_style:?}");
         }
-        // The name block of the current tab is a lighter grey than the other tabs, and its number
-        // is the accent on the dark badge, so the two do not merge.
+        // The name block of the current tab is the accent, unlike the other tabs, and its number
+        // is the accent on the dark badge beside it, so the two blocks do not merge.
         let name = theme::style(Role::PillNameCurrent);
         let badge = theme::style(Role::PillBadgeCurrent);
         assert_ne!(name.bg, theme::style(Role::PillName).bg);
         assert_ne!(badge.bg, name.bg);
-        assert_ne!(badge.fg, name.bg);
     }
 
     /// Every look, every place of the number (and none), both tab styles, every state a tab can
@@ -3282,6 +3291,72 @@ mod tests {
             own
         );
         theme::set_state_look(theme::StateLook::default());
+    }
+
+    /// With `[status] quiet-current-tab` (the default) the current tab keeps only a state that
+    /// wants you (approval, input, error, a failure): the rest (running, a level, paused,
+    /// finished, a notification of class info) is what you are looking at already, and the tab
+    /// is then exactly as it is with no state, its number still. Other tabs keep everything.
+    #[test]
+    fn the_current_tab_keeps_only_the_states_that_want_you() {
+        let quiet: [&dyn Fn(&mut Tab); 6] = [
+            &|t: &mut Tab| t.command = Some(CommandMark::Running),
+            &|t: &mut Tab| t.command = Some(CommandMark::FinishedWell),
+            &|t: &mut Tab| {
+                t.progress = Some(arcade_term::Progress {
+                    state: 1,
+                    value: 50,
+                })
+            },
+            &|t: &mut Tab| {
+                t.progress = Some(arcade_term::Progress {
+                    state: 4,
+                    value: 50,
+                })
+            },
+            &|t: &mut Tab| t.progress = Some(arcade_term::Progress { state: 3, value: 0 }),
+            &|t: &mut Tab| t.notice = Some(Class::Info),
+        ];
+        let plain = build_with_tabs(120, &info());
+        for prepare in quiet {
+            let mut i = info();
+            prepare(&mut i.tabs[1]);
+            keep_only_wanted(&mut i.tabs[1]);
+            assert_eq!(status_mark(&i.tabs[1]), None);
+            assert!(
+                build_with_tabs(120, &i).0 == plain.0,
+                "the current tab changed"
+            );
+        }
+        type Prepare<'a> = &'a dyn Fn(&mut Tab);
+        let wanted: [(Prepare, Mark); 4] = [
+            (
+                &|t: &mut Tab| t.notice = Some(Class::Approval),
+                Mark::Notice(Class::Approval),
+            ),
+            (
+                &|t: &mut Tab| t.notice = Some(Class::Error),
+                Mark::Notice(Class::Error),
+            ),
+            (
+                &|t: &mut Tab| t.progress = Some(arcade_term::Progress { state: 2, value: 0 }),
+                Mark::ProgressError,
+            ),
+            (
+                &|t: &mut Tab| t.command = Some(CommandMark::FinishedWithError),
+                Mark::Finished { ok: false },
+            ),
+        ];
+        for (prepare, mark) in wanted {
+            let mut i = info();
+            prepare(&mut i.tabs[1]);
+            // Running besides it is left out, the failure stays.
+            if i.tabs[1].command.is_none() {
+                i.tabs[1].command = Some(CommandMark::Running);
+            }
+            keep_only_wanted(&mut i.tabs[1]);
+            assert_eq!(status_mark(&i.tabs[1]), Some(mark));
+        }
     }
 
     /// The current tab with a state, for looking at: the symbol in the accent on the dark badge

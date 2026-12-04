@@ -1116,7 +1116,7 @@ impl Server {
             consider(t);
         }
         for p in self.panes.values() {
-            if let Some(t) = self.running_mark_due(p) {
+            if let Some(t) = self.running_mark_due(p, now) {
                 consider(t);
             }
             if let Some(t) = self.progress_expiry_due(p) {
@@ -2144,6 +2144,7 @@ impl Server {
         let mut ended = false;
         pane.read_pending = false;
         let mut marks: Vec<crate::shellmarks::Mark> = Vec::new();
+        let mut printed: Option<Instant> = None;
         let mut buf = [0u8; 16 * 1024];
         let mut total = 0;
         loop {
@@ -2157,7 +2158,13 @@ impl Server {
                 Ok(n) => {
                     stage_mark!(DaemonPtyRead);
                     pane.term.feed(&buf[..n]);
-                    pane.command.scanner.feed(&buf[..n], &mut marks);
+                    // Output after the last mark of a read is the running command's (a mark
+                    // read later, `C` above all, starts the count again).
+                    printed = pane
+                        .command
+                        .scanner
+                        .feed(&buf[..n], &mut marks)
+                        .then(Instant::now);
                     stage_mark!(DaemonFed);
                     pane.dirty = true;
                     pane.output_seq += 1;
@@ -2313,6 +2320,11 @@ impl Server {
         }
         for mark in marks {
             self.command_mark(pane_id, mark);
+        }
+        if let Some(at) = printed
+            && let Some(pane) = self.panes.get_mut(&pane_id)
+        {
+            pane.command.printed(at);
         }
         if let Some(loss) = pipe_told {
             let text = match loss {

@@ -195,7 +195,9 @@ fn a_divider_drag_moves_it_and_ends_copy_mode_and_scroll_of_the_panes_it_resizes
 /// counter show nothing of them, and the window of the other pane is as it was.
 #[test]
 fn closing_a_pane_takes_its_progress_and_its_notification_with_it() {
-    let daemon = TestDaemon::start();
+    // The tab read is the one in view: it shows a progress level only with the quiet current tab
+    // off.
+    let daemon = TestDaemon::start_with(|c| c.config.quiet_current_tab = false);
     let mut client = start(&daemon, 100);
     let first = client.focused_pane_id();
     client.send(PREFIX);

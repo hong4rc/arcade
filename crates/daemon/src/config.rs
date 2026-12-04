@@ -268,6 +268,12 @@ pub struct Config {
     /// zero turns each off.
     pub command_running_after: Duration,
     pub command_finished_after: Duration,
+    /// How long a running command may print nothing and still be told as running (`[status]
+    /// running-quiet`); zero tells it whatever it prints.
+    pub command_running_quiet: Duration,
+    /// Whether the tab of the window you are in shows only a state that wants you (approval,
+    /// input, error, a failure), with its number still (`[status] quiet-current-tab`).
+    pub quiet_current_tab: bool,
     /// How long a progress report (`OSC 9;4`) is kept when the program does not repeat it or take
     /// it away; zero keeps it until it is taken away.
     pub progress_expires: Duration,
@@ -334,6 +340,8 @@ impl Default for Config {
             state_look: crate::theme::StateLook::default(),
             command_running_after: Duration::from_secs(2),
             command_finished_after: Duration::from_secs(10),
+            command_running_quiet: Duration::from_secs(30),
+            quiet_current_tab: true,
             tab_style: TabStyle::Pill,
             tab_format: Template::parse(DEFAULT_TAB_FORMAT, TAB_FIELDS).expect("a valid default"),
             title_format: Template::parse(DEFAULT_TITLE_FORMAT, TITLE_FIELDS)
@@ -1264,6 +1272,16 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                                 config.command_finished_after = Duration::from_secs(s as u64);
                             }
                         }
+                        "running-quiet" => {
+                            if let Some(s) = r.integer("running-quiet", v) {
+                                config.command_running_quiet = Duration::from_secs(s as u64);
+                            }
+                        }
+                        "quiet-current-tab" => {
+                            if let Some(b) = r.boolean("quiet-current-tab", v) {
+                                config.quiet_current_tab = b;
+                            }
+                        }
                         "tab-format" => {
                             if let Some(text) = r.string("tab-format", v) {
                                 match Template::parse(text, TAB_FIELDS) {
@@ -1292,6 +1310,8 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                                     "tab-format",
                                     "title-format",
                                     "running-after",
+                                    "running-quiet",
+                                    "quiet-current-tab",
                                     "finished-after",
                                     "progress-expires",
                                     "state-style",

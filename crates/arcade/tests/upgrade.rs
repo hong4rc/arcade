@@ -970,7 +970,9 @@ fn an_upgrade_keeps_a_zoomed_window_and_its_progress_and_ends_copy_mode() {
     let env = Env::new();
     // The progress glyph is read on the tab: the turns of a state with its number are tested
     // elsewhere, so the symbol stays here.
-    env.set_config("[status]\nstate-number = \"replace\"\n");
+    // The window in view is the one with the report: its tab shows it only with the quiet
+    // current tab off.
+    env.set_config("[status]\nstate-number = \"replace\"\nquiet-current-tab = false\n");
     let new = env.copy_of_program("arcade-new");
     let mut host = env.host(Path::new(ARCADE), &["new", "-s", "main"]);
     host.wait_for_prompt().unwrap();

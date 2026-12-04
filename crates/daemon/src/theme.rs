@@ -76,9 +76,8 @@ mod palette {
     pub const MANTLE: Color = Color::Rgb(0x29, 0x2c, 0x3c);
     pub const CRUST: Color = Color::Rgb(0x23, 0x26, 0x34);
     pub const SURFACE0: Color = Color::Rgb(0x41, 0x45, 0x59);
-    pub const SURFACE2: Color = Color::Rgb(0x62, 0x68, 0x80);
-    /// Pure white is outside the palette. It is used only for the text on the current tab's
-    /// block, by the author's choice: no palette colour reads at 4.5 on `SURFACE2`.
+    /// Pure white is outside the palette. It is used only for the chosen line of a list, by
+    /// the author's choice.
     pub const WHITE: Color = Color::Rgb(0xff, 0xff, 0xff);
     pub const OVERLAY0: Color = Color::Rgb(0x73, 0x79, 0x94);
     pub const OVERLAY2: Color = Color::Rgb(0x94, 0x9c, 0xbb);
@@ -169,14 +168,15 @@ pub fn style(role: Role) -> Style {
     match role {
         Role::StatusBar => on(palette::SUBTEXT0, palette::MANTLE),
         Role::PillName => on(palette::TEXT, palette::SURFACE0),
-        // The current tab's name is a block of a lighter grey than the other tabs, with white
-        // bold text; the number badge beside it carries the accent.
+        // The current tab's name is the only block of the accent on the bar, with dark bold text,
+        // so it is found at a glance among grey tabs; the number badge beside it is dark with
+        // the accent number.
         Role::PillNameCurrent => Style {
             bold: true,
-            ..on(palette::WHITE, palette::SURFACE2)
+            ..on(palette::CRUST, palette::MAUVE)
         },
         Role::PillQuiet => on(palette::SUBTEXT0, palette::SURFACE0),
-        Role::PillQuietCurrent => on(palette::WHITE, palette::SURFACE2),
+        Role::PillQuietCurrent => on(palette::CRUST, palette::MAUVE),
         Role::PillBadge => Style {
             bold: true,
             ..on(palette::CRUST, palette::OVERLAY2)
@@ -934,12 +934,12 @@ mod tests {
     }
 
     #[test]
-    fn the_current_tab_name_is_a_lighter_grey_block_and_its_number_is_the_accent_on_dark() {
+    fn the_current_tab_name_is_an_accent_block_and_its_number_is_the_accent_on_dark() {
         assert_eq!(
             style(Role::PillNameCurrent),
             Style {
                 bold: true,
-                ..on(palette::WHITE, palette::SURFACE2)
+                ..on(palette::CRUST, palette::MAUVE)
             }
         );
         assert_eq!(
@@ -1141,21 +1141,20 @@ mod tests {
         }
     }
 
-    /// A quiet current tab is a grey block, not the accent and not the grey of the paused state;
-    /// it is clearly brighter than the block of the other tabs and its text reads on it.
+    /// The current tab is the one block of the accent on the bar: far from the grey of the
+    /// other tabs, and its text reads on it.
     #[test]
-    fn the_quiet_current_tab_block_is_a_lighter_grey_that_reads() {
+    fn the_current_tab_block_stands_out_from_the_other_tabs_and_reads() {
         for role in [Role::PillNameCurrent, Role::PillQuietCurrent] {
             let current = style(role);
-            assert_ne!(current.bg, palette::MAUVE, "{role:?}");
-            assert_ne!(current.bg, palette::OVERLAY2, "{role:?}");
+            assert_eq!(current.bg, palette::MAUVE, "{role:?}");
             let against_other_tabs = contrast(Style {
                 fg: current.bg,
-                bg: palette::SURFACE0,
+                bg: style(Role::PillName).bg,
                 ..Style::default()
             });
             assert!(
-                against_other_tabs >= 1.5,
+                against_other_tabs >= 3.0,
                 "{role:?} against the other tabs: {against_other_tabs:.2}"
             );
             let ratio = contrast(current);

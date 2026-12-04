@@ -17,16 +17,31 @@ fn run(daemon: &TestDaemon, name: &str, args: &[&str]) {
 
 /// A session whose first window runs `script` (`C` and `D` marks are made with `mark C` and
 /// `mark D;<code>`). When `look_away` is set a second window is made and shown, so that the first
-/// one is out of sight.
+/// one is out of sight (the tab of the window you are in shows no running mark). These scripts
+/// print nothing while they run, so a command is told as running whatever it prints here; the
+/// quiet rule has tests of its own below.
 fn start(
     running_after: u64,
     finished_after: u64,
     script: &str,
     look_away: bool,
 ) -> (TestDaemon, TestClient) {
+    start_quiet(running_after, finished_after, 0, script, look_away)
+}
+
+/// `start`, with a command told as running only while it printed something in the last `quiet`
+/// seconds (zero: whatever it prints).
+fn start_quiet(
+    running_after: u64,
+    finished_after: u64,
+    quiet: u64,
+    script: &str,
+    look_away: bool,
+) -> (TestDaemon, TestClient) {
     let daemon = TestDaemon::start_with(move |c| {
         c.config.command_running_after = Duration::from_secs(running_after);
         c.config.command_finished_after = Duration::from_secs(finished_after);
+        c.config.command_running_quiet = Duration::from_secs(quiet);
     });
     let script =
         format!("mark() {{ printf '\\033]133;%s\\033\\\\' \"$1\"; }}; {script}; sleep 120");
@@ -60,7 +75,7 @@ fn never(client: &mut TestClient, marks: &[char], for_how_long: Duration) -> boo
 
 #[test]
 fn a_command_shows_as_running_only_after_its_time_and_not_without_marks() {
-    let (_daemon, mut client) = start(2, 0, "mark C", false);
+    let (_daemon, mut client) = start(2, 0, "mark C", true);
     // Not at once.
     assert!(
         never(&mut client, &[RUNNING], Duration::from_millis(800)),
@@ -70,7 +85,7 @@ fn a_command_shows_as_running_only_after_its_time_and_not_without_marks() {
     assert!(has(&mut client, RUNNING), "{}", bar(&client));
 
     // A shell that sends no marks never shows a state.
-    let (_daemon, mut client) = start(1, 1, "true", false);
+    let (_daemon, mut client) = start(1, 1, "true", true);
     assert!(
         never(
             &mut client,
@@ -91,7 +106,7 @@ fn a_program_that_reports_its_own_progress_is_not_shown_as_running_while_it_wait
         0,
         "mark C; sleep 2; printf '\\033]9;4;3;\\033\\\\'; sleep 1; \
          printf '\\033]9;4;0;\\033\\\\'",
-        false,
+        true,
     );
     // Before its first report it is a command like any other.
     assert!(has(&mut client, RUNNING), "{}", bar(&client));
@@ -186,5 +201,44 @@ fn the_tree_says_it_in_words() {
         client.wait_until(WAIT, |c| c.screen_text().contains("(running ")),
         "{}",
         client.screen_text()
+    );
+}
+
+#[test]
+fn a_command_that_prints_nothing_never_shows_as_running() {
+    // `caffeinate`: it runs and prints nothing.
+    let (_daemon, mut client) = start_quiet(1, 0, 30, "mark C", true);
+    assert!(
+        never(&mut client, &[RUNNING], Duration::from_secs(3)),
+        "{}",
+        bar(&client)
+    );
+}
+
+#[test]
+fn a_command_shows_as_running_while_it_prints_and_not_after_a_quiet_spell() {
+    // It prints once, then is quiet: running after its second, gone two seconds after the
+    // output, and not back while it stays quiet.
+    let (_daemon, mut client) = start_quiet(1, 0, 2, "mark C; echo working", true);
+    assert!(has(&mut client, RUNNING), "{}", bar(&client));
+    assert!(
+        client.wait_until(WAIT, |c| !bar(c).contains(RUNNING)),
+        "{}",
+        bar(&client)
+    );
+    assert!(
+        never(&mut client, &[RUNNING], Duration::from_secs(3)),
+        "{}",
+        bar(&client)
+    );
+}
+
+#[test]
+fn the_tab_you_are_in_shows_no_running_mark() {
+    let (_daemon, mut client) = start(1, 0, "mark C", false);
+    assert!(
+        never(&mut client, &[RUNNING], Duration::from_secs(3)),
+        "{}",
+        bar(&client)
     );
 }

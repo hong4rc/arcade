@@ -17,7 +17,11 @@ fn idle_for(client: &mut TestClient, wait: Duration) -> Duration {
 }
 
 fn one_running_tab(alternate: bool) -> Duration {
-    let daemon = TestDaemon::start_with(move |c| c.config.state_look.alternate = alternate);
+    // The running tab is the one in view: it shows its state only with the quiet current tab off.
+    let daemon = TestDaemon::start_with(move |c| {
+        c.config.state_look.alternate = alternate;
+        c.config.quiet_current_tab = false;
+    });
     let mut client = daemon
         .attach(AttachOptions::new().size(100, 30).named("work"))
         .unwrap();

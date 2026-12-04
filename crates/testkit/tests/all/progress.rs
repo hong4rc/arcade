@@ -12,6 +12,12 @@ fn p(state: u8, value: u8) -> Progress {
     Progress { state, value }
 }
 
+/// A daemon whose current tab shows every state: these tests read the report on the tab of the
+/// window they type in (the default keeps that tab still; see the last test).
+fn daemon() -> TestDaemon {
+    TestDaemon::start_with(|c| c.config.quiet_current_tab = false)
+}
+
 fn start(daemon: &TestDaemon) -> TestClient {
     let mut client = daemon
         .attach(AttachOptions::new().size(100, 30).named("prog"))
@@ -47,7 +53,7 @@ fn focus(client: &mut TestClient, key: &[u8]) {
 
 #[test]
 fn a_report_in_the_focused_pane_reaches_the_host_and_a_repeat_does_too() {
-    let daemon = TestDaemon::start();
+    let daemon = daemon();
     let mut client = start(&daemon);
     client.type_line(&report(1, 50));
     assert!(shows(&mut client, p(1, 50)));
@@ -65,7 +71,7 @@ fn a_report_in_the_focused_pane_reaches_the_host_and_a_repeat_does_too() {
 
 #[test]
 fn a_report_in_another_pane_is_held_back_until_that_pane_has_the_focus() {
-    let daemon = TestDaemon::start();
+    let daemon = daemon();
     let mut client = start(&daemon);
     // The job says when it has sent the report (the sum is computed, so that the typed line
     // itself does not show the word): the pane is then known to have had it, however slow the
@@ -91,7 +97,7 @@ fn a_report_in_another_pane_is_held_back_until_that_pane_has_the_focus() {
 
 #[test]
 fn the_end_of_the_program_and_a_detach_take_the_bar_away() {
-    let daemon = TestDaemon::start();
+    let daemon = daemon();
     let mut client = start(&daemon);
     split(&mut client);
     focus(&mut client, b"h");
@@ -112,7 +118,7 @@ fn the_end_of_the_program_and_a_detach_take_the_bar_away() {
 
 #[test]
 fn a_report_that_is_not_valid_is_not_passed_on_and_none_is_a_notification() {
-    let daemon = TestDaemon::start();
+    let daemon = daemon();
     let mut client = start(&daemon);
     client.type_line(&report(1, 40));
     assert!(shows(&mut client, p(1, 40)));
@@ -134,7 +140,7 @@ fn a_report_that_is_not_valid_is_not_passed_on_and_none_is_a_notification() {
 
 #[test]
 fn the_tab_of_a_window_shows_the_progress_of_its_panes_until_it_is_removed() {
-    let daemon = TestDaemon::start();
+    let daemon = daemon();
     let mut client = start(&daemon);
     client.type_line(&report(1, 42));
     assert!(client.wait_until(WAIT, |c| c.screen_text().contains('\u{2584}')));
@@ -158,7 +164,7 @@ fn bar_writes_since(client: &TestClient, from: usize) -> usize {
 
 #[test]
 fn a_report_that_says_the_same_again_does_not_redraw_the_bar() {
-    let daemon = TestDaemon::start();
+    let daemon = daemon();
     let mut client = start(&daemon);
     client.type_line(&report(1, 42));
     assert!(client.wait_until(WAIT, |c| c.screen_text().contains('\u{2584}')));
@@ -189,6 +195,7 @@ fn a_report_that_says_the_same_again_does_not_redraw_the_bar() {
 
 fn with_expiry(seconds: u64) -> TestDaemon {
     TestDaemon::start_with(move |c| {
+        c.config.quiet_current_tab = false;
         c.config.progress_expires = Duration::from_secs(seconds);
         // The symbol stays on the tab: these tests read it there, not its turn with the number.
         c.config.state_look.alternate = false;
@@ -307,7 +314,7 @@ fn a_report_made_in_the_alternate_screen_outlives_it_until_it_expires() {
 /// the session it left does not.
 #[test]
 fn a_report_moves_with_its_window_and_is_not_left_behind() {
-    let daemon = TestDaemon::start();
+    let daemon = daemon();
     let mut alpha = daemon
         .attach(AttachOptions::new().size(100, 30).named("alpha"))
         .unwrap();
@@ -376,4 +383,32 @@ fn a_report_goes_when_the_program_that_made_it_ends_and_stays_while_it_runs() {
         client.status_row()
     );
     assert!(client.wait_until(WAIT, |c| last(c) == Some(p(0, 0))));
+}
+
+/// By default the tab of the window you are in shows no report that asks nothing of you (a level,
+/// working), so it does not take turns with a symbol while you look at it; the tab of another
+/// window shows it, and a failed report shows on both.
+#[test]
+fn the_tab_you_are_in_keeps_its_number_and_another_tab_shows_the_report() {
+    let daemon = TestDaemon::start_with(|c| c.config.state_look.alternate = false);
+    let mut client = start(&daemon);
+    client.type_line(&report(3, 0));
+    // The host's own bar has it: the program's report is passed on as before.
+    assert!(shows(&mut client, p(3, 0)));
+    client.wait_until(Duration::from_millis(500), |_| false);
+    assert!(!tab_says_running(&mut client), "{}", client.status_row());
+    client.type_line(&report(2, 0));
+    assert!(
+        client.wait_until(WAIT, |c| c.status_row().contains('\u{2717}')),
+        "{}",
+        client.status_row()
+    );
+    client.type_line(&report(3, 0));
+    // Another window in view: the first one's tab says it is working.
+    assert!(daemon.command("window.new", &[]).unwrap().0);
+    assert!(
+        client.wait_until(WAIT, tab_says_running),
+        "{}",
+        client.status_row()
+    );
 }

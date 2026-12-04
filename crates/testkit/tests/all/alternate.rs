@@ -153,7 +153,8 @@ fn assert_only_the_badge_changed(frame: &[u8]) {
 
 #[test]
 fn a_phase_change_writes_only_the_badge_of_one_running_tab() {
-    let file = config_file("[status]\nblink = []\nalternate-interval = 200\n");
+    let file =
+        config_file("[status]\nblink = []\nalternate-interval = 200\nquiet-current-tab = false\n");
     let daemon = daemon_with(&file);
     let mut client = daemon
         .attach(AttachOptions::new().size(110, 30).named("work"))
@@ -174,7 +175,8 @@ fn a_phase_change_writes_only_the_badge_of_one_running_tab() {
 
 #[test]
 fn a_phase_change_of_three_tabs_with_states_writes_only_their_badges() {
-    let file = config_file("[status]\nblink = []\nalternate-interval = 200\n");
+    let file =
+        config_file("[status]\nblink = []\nalternate-interval = 200\nquiet-current-tab = false\n");
     let daemon = daemon_with(&file);
     let mut client = daemon
         .attach(AttachOptions::new().size(110, 30).named("work"))

@@ -170,6 +170,7 @@ impl Server {
     pub(super) fn command_words(&self, pane: &Pane) -> Option<String> {
         let limits = crate::shellmarks::Thresholds {
             running_after: self.config.command_running_after,
+            running_quiet: self.config.command_running_quiet,
             finished_after: self.config.command_finished_after,
         };
         let now = Instant::now();
