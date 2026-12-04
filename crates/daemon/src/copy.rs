@@ -36,6 +36,10 @@ pub trait Source {
     fn prompt_or_input_row(&self, _row: usize) -> bool {
         false
     }
+    /// What was typed at the prompt on this row, without the prompt (OSC 133 `B` to `C`).
+    fn input_text(&self, _row: usize) -> String {
+        String::new()
+    }
     /// A full-screen program is showing (the alternate screen).
     fn alt_screen(&self) -> bool {
         false
@@ -57,6 +61,10 @@ impl Source for arcade_term::Term {
 
     fn prompt_or_input_row(&self, row: usize) -> bool {
         self.row_is_prompt_or_input(row)
+    }
+
+    fn input_text(&self, row: usize) -> String {
+        self.row_input_text(row)
     }
 
     fn alt_screen(&self) -> bool {
@@ -190,6 +198,9 @@ pub struct Copy {
     /// pane wears in its corner; the position mark ends before them.
     pub right_gap: u16,
     pub drawn_position: Option<(usize, usize)>,
+    /// Whether the first row names the command whose output the view starts in, when that
+    /// command's prompt is above the view (see `sticky_command`).
+    pub show_command: bool,
 }
 
 #[derive(Default)]
@@ -484,6 +495,7 @@ impl Copy {
             show_position: true,
             right_gap: 0,
             drawn_position: None,
+            show_command: true,
         }
         .remembered(src)
     }
@@ -1510,6 +1522,63 @@ impl Copy {
         (history.saturating_sub(self.top), history)
     }
 
+    /// The command whose output the view starts in, as it was typed (the rows of one command
+    /// joined), when its prompt is above the view: the first row names it, so a long output that
+    /// was scrolled into still says what printed it. `None` when that is off, on a full-screen
+    /// program, with the cursor on the first row (the row must stay readable there), when the
+    /// prompt is in the view, when no prompt is above, or when nothing was typed at it.
+    pub fn sticky_command<S: Source>(&self, src: &S) -> Option<String> {
+        if !self.show_command || self.row == self.top || src.alt_screen() {
+            return None;
+        }
+        let prompt = prompt_at_or_before(src, self.top)?;
+        if prompt == self.top {
+            return None;
+        }
+        let total = src.total();
+        let mut text = String::new();
+        let mut row = prompt;
+        while row < total
+            && (row == prompt || (!src.prompt_row(row) && src.prompt_or_input_row(row)))
+        {
+            let piece = src.input_text(row);
+            let goes_on = src.line(row).is_some_and(|l| l.continues);
+            if !piece.is_empty() {
+                if !text.is_empty() && !goes_on {
+                    text.push(' ');
+                }
+                text.push_str(&piece);
+            }
+            row += 1;
+        }
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
+    /// Draw `command` over a first row of `cols` cells, the whole row in the colours of the header
+    /// so the output under it does not show through, cut with an ellipsis to end `keep` cells
+    /// before the right end (where the position mark goes).
+    fn draw_command(first: &mut [Cell], command: &str, keep: usize) {
+        let style = theme::style(Role::StickyCommand);
+        for cell in first.iter_mut() {
+            *cell = blank(style);
+        }
+        let room = first.len().saturating_sub(keep);
+        let mut cells = crate::compose::text_cells(
+            &format!("{}{command}", theme::symbol(theme::Symbol::StickyCommand)),
+            style,
+        );
+        if cells.len() > room {
+            let ellipsis =
+                crate::compose::text_cells(theme::symbol(theme::Symbol::Ellipsis), style);
+            cells = crate::compose::fit(cells, room.saturating_sub(ellipsis.len()), style);
+            cells.extend(ellipsis);
+        }
+        for (cell, new) in first.iter_mut().zip(cells.into_iter().take(room)) {
+            *cell = new;
+        }
+    }
+
     /// What the pane shows now: the rows from `top`, the selection and the matches marked, and
     /// on the first row, at the right, `[above/history]` (as tmux does) when that is wanted and
     /// there is room. The mark is drawn over the view only: the text the rows hold is not touched.
@@ -1537,6 +1606,21 @@ impl Copy {
             })
             .collect();
         let mut rows = self.view_rows(src);
+        if let Some(command) = self.sticky_command(src)
+            && let Some(first) = rows.first_mut()
+        {
+            let (above, history) = self.position(src);
+            let mark = format!("[{above}/{history}]").len();
+            let keep = if self.show_position && mark + usize::from(self.right_gap) <= first.len() {
+                mark + usize::from(self.right_gap) + 1
+            } else {
+                usize::from(self.right_gap)
+            };
+            Self::draw_command(first, &command, keep);
+            if let Some(spans) = links.first_mut() {
+                spans.clear();
+            }
+        }
         if self.show_position {
             let (above, history) = self.position(src);
             let text = format!("[{above}/{history}]");
@@ -2036,6 +2120,141 @@ mod tests {
                 ("echo x", &["x"]),
             ],
         )
+    }
+
+    /// The text of the first row of the view, blanks as spaces, the end trimmed.
+    fn header<S: Source>(c: &Copy, src: &S) -> String {
+        let text: String = c.view(src)[0]
+            .iter()
+            .filter(|cell| cell.width != CellWidth::SpacerTail)
+            .map(|cell| {
+                if cell.text.is_empty() {
+                    " "
+                } else {
+                    cell.text.as_str()
+                }
+            })
+            .collect();
+        text.trim_end().to_string()
+    }
+
+    /// Copy mode on `term` with the view starting at `top` and the cursor two rows below it.
+    fn viewing(term: &arcade_term::Term, top: usize) -> Copy {
+        let mut c = Copy::enter(term, term.cursor_position(), 30, 4);
+        c.top = top;
+        c.row = top + 2;
+        c
+    }
+
+    #[test]
+    fn a_view_inside_an_output_names_its_command_on_the_first_row() {
+        let nine: Vec<String> = (1..=9).map(|i| format!("n{i}")).collect();
+        let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
+        // 0 `$ seq 1 9`, 1 to 9 the output, 10 `$ pwd`, 11 /home, 12 `$ ` (waiting).
+        let term = shell(4, &[("seq 1 9", &nine), ("pwd", &["/home"])]);
+        let c = viewing(&term, 3);
+        assert_eq!(c.sticky_command(&term).as_deref(), Some("seq 1 9"));
+        // The command at the left in place of the row's own text, the place in the history at
+        // the right; the row itself is not touched.
+        let first = header(&c, &term);
+        let mark = theme::symbol(theme::Symbol::StickyCommand);
+        assert!(first.starts_with(&format!("{mark}seq 1 9 ")), "{first:?}");
+        assert!(first.ends_with(']'), "{first:?}");
+        assert!(!first.contains("n3"), "{first:?}");
+        assert_eq!(term.line(3).unwrap().cells[0].text, "n");
+        // The next command's output names that one.
+        assert_eq!(
+            viewing(&term, 11).sticky_command(&term).as_deref(),
+            Some("pwd")
+        );
+        // With the prompt in view there is nothing to name: the first row is the prompt.
+        let at_prompt = viewing(&term, 0);
+        assert_eq!(at_prompt.sticky_command(&term), None);
+        assert!(header(&at_prompt, &term).starts_with("$ seq 1 9"));
+        // The cursor on the first row keeps that row readable.
+        let mut on_top = viewing(&term, 3);
+        on_top.row = 3;
+        assert_eq!(on_top.sticky_command(&term), None);
+        assert!(header(&on_top, &term).starts_with("n3"));
+        // Turned off.
+        let mut off = viewing(&term, 3);
+        off.show_command = false;
+        assert!(header(&off, &term).starts_with("n3"));
+    }
+
+    #[test]
+    fn a_long_command_is_named_whole_and_cut_to_the_row() {
+        let typed = "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        // The typed text is longer than the 30 columns: it goes on over a second row.
+        let term = shell(4, &[(typed, &["o1", "o2", "o3", "o4", "o5", "o6"])]);
+        let c = viewing(&term, 4);
+        assert_eq!(c.sticky_command(&term).as_deref(), Some(typed));
+        let first = header(&c, &term);
+        let mark = theme::symbol(theme::Symbol::StickyCommand);
+        let ellipsis = theme::symbol(theme::Symbol::Ellipsis);
+        assert!(first.starts_with(&format!("{mark}echo aaa")), "{first:?}");
+        assert!(first.contains(ellipsis), "{first:?}");
+        assert!(first.ends_with(']'), "{first:?}");
+        assert_eq!(c.view(&term)[0].len(), 30);
+        // Without the position mark the command takes the whole row.
+        let mut bare = viewing(&term, 4);
+        bare.show_position = false;
+        let first = header(&bare, &term);
+        assert!(first.ends_with(ellipsis), "{first:?}");
+        assert_eq!(first.chars().count(), 30, "{first:?}");
+    }
+
+    #[test]
+    fn a_prompt_over_two_rows_still_names_only_what_was_typed() {
+        let mut config = arcade_term::TermConfig::new(30, 4);
+        config.scrollback_lines = 1000;
+        let mut term = arcade_term::Term::new(config).unwrap();
+        term.feed(
+            b"\x1b]133;A\x1b\\~/work on main\r\n> \x1b]133;B\x1b\\make test\r\n\x1b]133;C\x1b\\",
+        );
+        for i in 0..8 {
+            term.feed(format!("out{i}\r\n").as_bytes());
+        }
+        term.feed(b"\x1b]133;D;0\x1b\\\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\");
+        let c = viewing(&term, 4);
+        assert_eq!(c.sticky_command(&term).as_deref(), Some("make test"));
+    }
+
+    #[test]
+    fn naming_the_command_over_the_longest_output_stays_quick() {
+        let mut config = arcade_term::TermConfig::new(80, 40);
+        config.scrollback_lines = 50_000;
+        let mut term = arcade_term::Term::new(config).unwrap();
+        term.feed(b"\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\cat big.log\r\n\x1b]133;C\x1b\\");
+        let mut lines = String::new();
+        for i in 0..49_000 {
+            lines.push_str(&format!("line {i}\r\n"));
+        }
+        term.feed(lines.as_bytes());
+        let mut c = Copy::enter(&term, term.cursor_position(), 80, 40);
+        // The far end from the prompt: the whole output is walked to find it.
+        c.top = term.total_rows() - 40;
+        c.row = c.top + 2;
+        let start = std::time::Instant::now();
+        let view = c.view(&term);
+        let spent = start.elapsed();
+        println!(
+            "total {} rows, naming the command and drawing: {spent:?}",
+            term.total_rows()
+        );
+        assert!(view[0].iter().any(|cell| cell.text == "b"));
+        assert!(spent.as_millis() < 100, "{spent:?}");
+    }
+
+    #[test]
+    fn a_pane_without_prompt_marks_has_no_command_row() {
+        let spec: Vec<String> = (0..20).map(|i| format!("row{i:02}")).collect();
+        let refs: Vec<&str> = spec.iter().map(String::as_str).collect();
+        let src = rows(&refs);
+        let mut c = Copy::enter(&src, (0, 0), COLS, 4);
+        c.top = 10;
+        assert_eq!(c.sticky_command(&src), None);
+        assert_eq!(first_row_text(&c, &src), "row1[6/16]");
     }
 
     #[test]

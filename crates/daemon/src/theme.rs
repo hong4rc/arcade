@@ -46,6 +46,8 @@ pub enum Role {
     IndicatorSelect,
     /// The `[above/history]` mark on the first row of a pane in copy mode.
     ScrollPosition,
+    /// The first row of a pane in copy mode that names the command whose output the view is in.
+    StickyCommand,
     /// The underline a hidden link (OSC 8) that is passed on gets, unless the program underlined
     /// the cell itself.
     LinkUnderline,
@@ -258,6 +260,11 @@ pub fn style(role: Role) -> Style {
         // does (dark on yellow), the label of a match is dark bold on red, and a selection is
         // dark on sapphire; the four are told apart from each other.
         Role::ScrollPosition => on(palette::CRUST, palette::YELLOW),
+        // The command over a scrolled output reads as the bar's prompt does: bright on a surface.
+        Role::StickyCommand => Style {
+            bold: true,
+            ..on(palette::TEXT, palette::SURFACE0)
+        },
         Role::LinkUnderline => Style {
             underline: arcade_term::Underline::Dotted,
             ..Style::default()
@@ -849,6 +856,8 @@ pub enum Symbol {
     PickerNoMatch,
     /// Ends a line that was cut because it did not fit.
     Ellipsis,
+    /// Before the command named on the first row of a scrolled pane.
+    StickyCommand,
     /// In the coloured block in front of a message: news, or an error.
     MessageInformation,
     MessageError,
@@ -896,6 +905,7 @@ pub fn symbol(symbol: Symbol) -> &'static str {
         Symbol::PickerFilterMark => "/ ",
         Symbol::PickerNoMatch => "no match",
         Symbol::Ellipsis => "…",
+        Symbol::StickyCommand => " ❯ ",
         Symbol::MessageInformation => "●",
         Symbol::MessageError => "✗",
         Symbol::KeyUnavailable => "!",
@@ -1252,6 +1262,7 @@ mod tests {
                 | Role::Selection
                 | Role::IndicatorSelect
                 | Role::ScrollPosition
+                | Role::StickyCommand
                 | Role::JumpMatch
                 | Role::JumpLabel
                 | Role::PillName
@@ -1287,6 +1298,7 @@ mod tests {
             Role::Selection,
             Role::IndicatorSelect,
             Role::ScrollPosition,
+            Role::StickyCommand,
             Role::LinkUnderline,
             Role::JumpMatch,
             Role::JumpLabel,

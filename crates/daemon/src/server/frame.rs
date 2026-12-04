@@ -595,6 +595,10 @@ impl Server {
                     pane.dirty = false;
                     // The mark of the place in the history is drawn again only when a number moved.
                     copy.show_position = self.config.scroll_position;
+                    if copy.show_command != self.config.scroll_command {
+                        copy.show_command = self.config.scroll_command;
+                        copy.dirty = true;
+                    }
                     // The corner belongs to the mark of a notification; the position mark gives way.
                     let gap = u16::from(wearing.contains(pane_id));
                     if copy.right_gap != gap {

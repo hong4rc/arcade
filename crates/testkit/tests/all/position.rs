@@ -198,3 +198,56 @@ fn measure_a_scrolled_pane_while_output_arrives() {
         client.send(b"\x03");
     }
 }
+
+/// Print a marked prompt with `typed` as the command (OSC 133 `A`, `B`, `C`), then `lines` lines
+/// of its output.
+fn marked_command(client: &mut TestClient, typed: &str, lines: usize) {
+    client.type_line(&format!(
+        "printf '\\033]133;A\\033\\\\$ \\033]133;B\\033\\\\{typed}\\r\\n\\033]133;C\\033\\\\'; \
+         i=1; while [ $i -le {lines} ]; do echo out-$i; i=$((i+1)); done; echo done-$((7 + {lines}))"
+    ));
+    client
+        .wait_for_text(&format!("done-{}", 7 + lines))
+        .unwrap();
+}
+
+fn first_row(client: &TestClient) -> String {
+    client.screen_rows()[0].clone()
+}
+
+#[test]
+fn a_pane_scrolled_into_an_output_names_its_command_on_the_first_row() {
+    let daemon = TestDaemon::start();
+    let mut client = client(&daemon);
+    marked_command(&mut client, "make everything", 200);
+    assert!(!first_row(&client).contains("make everything"));
+    wheel(&mut client, true, 10, 10);
+    assert!(
+        client.wait_until(WAIT, |c| first_row(c).contains("make everything")),
+        "{}",
+        client.screen_text()
+    );
+    // The place in the history is still at the right of the same row.
+    assert!(mark(&client, 0, 0..100).is_some());
+    // Back at the bottom the pane leaves copy mode and its first row is its own again.
+    wheel(&mut client, false, 10, 10);
+    assert!(
+        client.wait_until(WAIT, |c| !first_row(c).contains("make everything")),
+        "{}",
+        client.screen_text()
+    );
+}
+
+#[test]
+fn the_command_row_can_be_turned_off() {
+    let daemon = TestDaemon::start_with(|c| c.config.scroll_command = false);
+    let mut client = client(&daemon);
+    marked_command(&mut client, "make everything", 200);
+    wheel(&mut client, true, 10, 10);
+    assert!(client.wait_until(WAIT, |c| mark(c, 0, 0..100).is_some()));
+    assert!(
+        !first_row(&client).contains("make everything"),
+        "{}",
+        client.screen_text()
+    );
+}

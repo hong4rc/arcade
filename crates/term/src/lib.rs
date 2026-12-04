@@ -880,6 +880,36 @@ impl Term {
         false
     }
 
+    /// What was typed at a shell prompt on a row of the whole screen (row 0 is the oldest line
+    /// of the scrollback): the text of the cells the OSC 133 marks call input (after `B`, before
+    /// `C`), without the prompt, the blanks at its end left off. Empty when the row has none.
+    pub fn row_input_text(&self, row: usize) -> String {
+        let (Some(line), Ok(y)) = (self.line(row), u32::try_from(row)) else {
+            return String::new();
+        };
+        let mut text = String::new();
+        for (x, cell) in (0..self.cols).zip(&line.cells) {
+            if cell.width == CellWidth::SpacerTail {
+                continue;
+            }
+            let input = self
+                .term
+                .grid_ref(Point::Screen(Coordinate { x, y }))
+                .ok()
+                .and_then(|g| g.cell().ok())
+                .is_some_and(|c| matches!(c.semantic_content(), Ok(CellSemanticContent::Input)));
+            if input {
+                text.push_str(if cell.text.is_empty() {
+                    " "
+                } else {
+                    &cell.text
+                });
+            }
+        }
+        text.truncate(text.trim_end().len());
+        text
+    }
+
     /// The link of a cell of the whole screen (row 0 is the oldest line of the scrollback), as
     /// the program wrote it. This is for opening it, as one argument; what is drawn on the host
     /// terminal goes through [`link_is_safe`] instead.

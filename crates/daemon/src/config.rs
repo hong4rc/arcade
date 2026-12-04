@@ -290,6 +290,9 @@ pub struct Config {
     pub scrollback_lines: Option<usize>,
     /// Whether a pane in copy mode shows `[above/history]` on its first row.
     pub scroll_position: bool,
+    /// Whether a pane in copy mode names, on its first row, the command whose output the view is
+    /// in when that command's prompt is above the view (`[scrollback] sticky-command`).
+    pub scroll_command: bool,
     /// Whether letting go of the mouse copies the selection and leaves copy mode, as in tmux
     /// (`[mouse] copy-on-release`).
     pub mouse_copy_on_release: bool,
@@ -341,6 +344,7 @@ impl Default for Config {
             renumber: true,
             scrollback_lines: None,
             scroll_position: true,
+            scroll_command: true,
             mouse_copy_on_release: false,
             allow_images: false,
             prevent_sleep: true,
@@ -1488,10 +1492,19 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
                                 config.scroll_position = b;
                             }
                         }
+                        "sticky-command" => {
+                            if let Some(b) = r.boolean("sticky-command", v) {
+                                config.scroll_command = b;
+                            }
+                        }
                         other => {
                             r.error(
                                 n.span().start,
-                                unknown_key("scrollback", other, &["lines", "show-position"]),
+                                unknown_key(
+                                    "scrollback",
+                                    other,
+                                    &["lines", "show-position", "sticky-command"],
+                                ),
                             );
                         }
                     }
