@@ -414,6 +414,7 @@ impl Server {
                         focus: pane,
                         last_focus: None,
                         zoomed: false,
+                        broadcast: false,
                         arrangement: None,
                         popup: None,
                     },

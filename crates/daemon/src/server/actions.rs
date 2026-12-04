@@ -412,6 +412,7 @@ impl Server {
             Command::PaneCaptureKeys => self.toggle_capture(ctx),
             Command::WindowLayoutNext => self.layout_next(ctx),
             Command::WindowLayoutEven => self.layout_even(ctx),
+            Command::WindowBroadcast => self.toggle_broadcast(ctx),
             Command::PaneSplit(axis) => self.split_pane(ctx, axis),
             Command::PaneZoom => self.zoom_pane(ctx),
             Command::PaneCopyInfo => self.copy_pane_info(ctx),
@@ -1686,6 +1687,7 @@ impl Server {
                 focus: ctx.pane,
                 last_focus: None,
                 zoomed: false,
+                broadcast: false,
                 arrangement: None,
                 popup: None,
             },
@@ -1774,6 +1776,30 @@ impl Server {
         if let Some(session) = self.sessions.get_mut(&ctx.session) {
             session.chrome_dirty = true;
         }
+        Ok(message)
+    }
+
+    /// Turn the broadcast of the window on or off; the answer says where typing goes now.
+    fn toggle_broadcast(&mut self, ctx: Ctx) -> Result<String, String> {
+        let session = self
+            .sessions
+            .get_mut(&ctx.session)
+            .ok_or_else(|| "no such session".to_string())?;
+        let window = session
+            .window_mut(ctx.window)
+            .ok_or_else(|| "no such window".to_string())?;
+        window.broadcast = !window.broadcast;
+        let message = if window.broadcast {
+            format!(
+                "broadcast on: typing goes to all {} panes of this window",
+                window.layout.len()
+            )
+        } else {
+            "broadcast off: typing goes to the focused pane only".to_string()
+        };
+        // The tab's mark and the colour of the dividers change.
+        session.relayout = true;
+        session.chrome_dirty = true;
         Ok(message)
     }
 
@@ -1902,6 +1928,7 @@ impl Server {
                 focus: pane_id,
                 last_focus: None,
                 zoomed: false,
+                broadcast: false,
                 arrangement: None,
                 popup: None,
             },

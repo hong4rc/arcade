@@ -582,7 +582,11 @@ impl Server {
     fn key_to_focus(&mut self, session_id: u64, pane: u64, original: Key, raw: &[u8]) {
         let in_copy = self.panes.get(&pane).is_some_and(|p| p.copy.is_some());
         if !in_copy {
+            let others = self.broadcast_panes(session_id, pane);
             self.send_key_to_pane(pane, original, raw);
+            for other in others {
+                self.send_key_to_pane(other, original, raw);
+            }
             return;
         }
         // While a jump is open every key belongs to it.
@@ -710,7 +714,10 @@ impl Server {
         let (ok, output) = self.run_command(&binding.command, &binding.args, Some(pane));
         if !ok {
             self.set_error(session_id, &output);
-        } else if binding.command == "arcade.reload-config" {
+        } else if matches!(
+            binding.command.as_str(),
+            "arcade.reload-config" | "window.broadcast"
+        ) {
             self.set_message(session_id, &output);
         }
     }
@@ -874,8 +881,35 @@ impl Server {
             return;
         }
         if let Some(pane) = self.input_pane_of(session_id) {
+            let others = self.broadcast_panes(session_id, pane);
             let _ = self.send_paste_to_pane(pane, text);
+            for other in others {
+                let _ = self.send_paste_to_pane(other, text);
+            }
         }
+    }
+
+    /// The other panes that what is typed into `pane` also goes to: with the window's broadcast
+    /// on and `pane` its focused pane, every other pane of the window, also one a zoom hides,
+    /// except a pane in copy mode (keys there move the view, the program behind it is not looked
+    /// at) and a pane whose program has ended. A popup is never the focused pane, so its keys
+    /// stay its own; a key that closes an ended pane goes nowhere else.
+    pub(super) fn broadcast_panes(&self, session_id: u64, pane: u64) -> Vec<u64> {
+        let Some(window) = self.sessions.get(&session_id).map(Session::current_window) else {
+            return Vec::new();
+        };
+        let ended = |id: &u64| self.panes.get(id).is_none_or(|p| p.dead);
+        if !window.broadcast || window.focus != pane || ended(&pane) {
+            return Vec::new();
+        }
+        window
+            .layout
+            .rects()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| *id != pane && !ended(id))
+            .filter(|id| self.panes.get(id).is_some_and(|p| p.copy.is_none()))
+            .collect()
     }
 
     /// Give a key to a pane's program in the form it asked for.

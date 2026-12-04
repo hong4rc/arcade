@@ -26,6 +26,7 @@ const PART_CLIENT: u8 = 5;
 const PART_NOTICE: u8 = 6;
 const PART_PANE_KEPT: u8 = 7;
 const PART_BUFFER: u8 = 8;
+const PART_WINDOW_KEPT: u8 = 9;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
@@ -77,6 +78,9 @@ pub struct WindowRecord {
     pub focus: u64,
     pub last_focus: Option<u64>,
     pub zoomed: bool,
+    /// What is typed goes to every pane of the window. Written in a part of its own, which a
+    /// snapshot from before it lacks: off.
+    pub broadcast: bool,
     pub arrangement: Option<u8>,
     pub layout_cols: u16,
     pub layout_rows: u16,
@@ -308,6 +312,12 @@ impl Snapshot {
                 write_shape(o, &w.layout);
             });
             part(&mut file, PART_SESSION, &o);
+            for w in &s.windows {
+                let mut o = Out::default();
+                o.u64(w.id);
+                o.bool(w.broadcast);
+                part(&mut file, PART_WINDOW_KEPT, &o);
+            }
         }
 
         for p in &self.panes {
@@ -521,6 +531,7 @@ impl Snapshot {
         let mut panes: Vec<PaneRecord> = Vec::new();
         let mut terminals: Vec<(u64, Option<TerminalRecord>)> = Vec::new();
         let mut kept: Vec<PaneKept> = Vec::new();
+        let mut windows_kept: Vec<(u64, bool)> = Vec::new();
         let mut clients = Vec::new();
         let mut notices = Vec::new();
         let mut buffers = Vec::new();
@@ -543,6 +554,12 @@ impl Snapshot {
                     }
                 }
                 PART_PANE_KEPT => kept.push(read_kept(&mut i)?),
+                PART_WINDOW_KEPT => {
+                    let id = i.u64()?;
+                    let broadcast = i.bool()?;
+                    i.done()?;
+                    windows_kept.push((id, broadcast));
+                }
                 PART_CLIENT => clients.push(read_client(&mut i)?),
                 PART_NOTICE => notices.push(read_notice(&mut i)?),
                 PART_BUFFER => buffers.push(read_buffer(&mut i)?),
@@ -563,6 +580,13 @@ impl Snapshot {
                 p.exit_code = k.exit_code;
                 p.argv = k.argv;
                 p.start_dir = k.start_dir;
+            }
+        }
+        for (id, broadcast) in windows_kept {
+            for s in &mut sessions {
+                for w in s.windows.iter_mut().filter(|w| w.id == id) {
+                    w.broadcast = broadcast;
+                }
             }
         }
         snapshot.sessions = sessions;
@@ -627,6 +651,7 @@ fn read_session(i: &mut In<'_>) -> Read<SessionRecord> {
                 focus: i.u64()?,
                 last_focus: i.opt(|i| i.u64())?,
                 zoomed: i.bool()?,
+                broadcast: false,
                 arrangement: i.opt(|i| i.u8())?,
                 layout_cols: i.u16()?,
                 layout_rows: i.u16()?,
@@ -776,6 +801,7 @@ mod tests {
                     focus: 5,
                     last_focus: Some(6),
                     zoomed: false,
+                    broadcast: true,
                     arrangement: Some(2),
                     layout_cols: 120,
                     layout_rows: 39,
@@ -869,6 +895,30 @@ mod tests {
     fn a_snapshot_is_read_back_as_it_was_written() {
         let s = sample();
         assert_eq!(Snapshot::decode(&s.encode()).unwrap(), s);
+    }
+
+    /// A snapshot written before windows had a broadcast has no part for it: every window is
+    /// read back with the broadcast off, and nothing else is lost.
+    #[test]
+    fn a_snapshot_without_the_broadcast_part_reads_with_the_broadcast_off() {
+        let s = sample();
+        assert!(s.sessions[0].windows[0].broadcast);
+        let bytes = s.encode();
+        let mut old = bytes[..MAGIC.len() + 4].to_vec();
+        let mut at = old.len();
+        while at < bytes.len() {
+            let tag = bytes[at];
+            let len = u64::from_le_bytes(bytes[at + 1..at + 9].try_into().unwrap()) as usize;
+            let end = at + 9 + len;
+            if tag != PART_WINDOW_KEPT {
+                old.extend_from_slice(&bytes[at..end]);
+            }
+            at = end;
+        }
+        assert!(old.len() < bytes.len());
+        let mut expected = s.clone();
+        expected.sessions[0].windows[0].broadcast = false;
+        assert_eq!(Snapshot::decode(&old).unwrap(), expected);
     }
 
     #[test]

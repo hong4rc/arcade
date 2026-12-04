@@ -963,8 +963,9 @@ fn a_daemon_from_before_the_feature_is_restarted_with_its_sessions_made_again() 
     }
 }
 
-/// An upgrade while a pane is zoomed, in copy mode, and reports progress: the zoom and the
-/// progress mark are kept, copy mode ends (the screen is live again), and the shell answers.
+/// An upgrade while a pane is zoomed, in copy mode, and reports progress, in a window whose
+/// broadcast is on: the zoom, the broadcast and the progress mark are kept, copy mode ends (the
+/// screen is live again), and the shell answers.
 #[test]
 fn an_upgrade_keeps_a_zoomed_window_and_its_progress_and_ends_copy_mode() {
     let env = Env::new();
@@ -984,6 +985,7 @@ fn an_upgrade_keeps_a_zoomed_window_and_its_progress_and_ends_copy_mode() {
     };
     run(&["pane.split-right"]);
     run(&["pane.zoom"]);
+    run(&["window.broadcast"]);
     host.type_line("printf '\\033]9;4;1;40\\033\\\\'; echo shell-$$");
     wait_for_row_starting(&mut host, "shell-");
     assert!(
@@ -1005,6 +1007,7 @@ fn an_upgrade_keeps_a_zoomed_window_and_its_progress_and_ends_copy_mode() {
     type_until_row_starting(&mut host, "echo again-$$", "again-");
     let after = host.screen_text();
     assert!(after.contains("[Z]"), "{after}");
+    assert!(after.contains("[B]"), "{after}");
     assert!(after.contains('\u{2584}'), "{after}");
     assert!(!after.contains("COPY"), "{after}");
     // A drag that was going on when the daemon was replaced is over: the motion and the release

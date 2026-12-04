@@ -102,6 +102,9 @@ pub enum Command {
     WindowMove,
     WindowLayoutNext,
     WindowLayoutEven,
+    /// Turn on or off the sending of what is typed into the focused pane to every pane of the
+    /// window.
+    WindowBroadcast,
     SessionList,
     SessionSwitch(String),
     /// A new session starting in the directory of the focused pane; the name, when given, or
@@ -171,6 +174,7 @@ const NAMES: &[(&str, Command)] = &[
     ("window.list", Command::WindowList),
     ("window.layout-next", Command::WindowLayoutNext),
     ("window.layout-even", Command::WindowLayoutEven),
+    ("window.broadcast", Command::WindowBroadcast),
     ("session.list", Command::SessionList),
     ("session.new", Command::SessionNew(None)),
     ("session.rename", Command::SessionRename(None)),

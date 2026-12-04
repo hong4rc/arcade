@@ -119,6 +119,7 @@ fn status_info(
                     text: tab_text(config, panes, w),
                     current: w.id == s.current,
                     zoomed: w.zoomed,
+                    broadcast: w.broadcast,
                     piped: w
                         .layout
                         .rects()
@@ -714,9 +715,14 @@ impl Server {
             } else {
                 bordered_panes(&self.notices, &self.panes, focus, &visible)
             };
+            let plain = if window.broadcast {
+                crate::theme::Role::DividerBroadcast
+            } else {
+                crate::theme::Role::Divider
+            };
             session
                 .screen
-                .draw_dividers(&dividers, origin, focus_rect, &rects, &bordered);
+                .draw_dividers(&dividers, origin, focus_rect, &rects, &bordered, plain);
             if let Some(y) = status_row(rows, status_position) {
                 let copy_on = self
                     .panes

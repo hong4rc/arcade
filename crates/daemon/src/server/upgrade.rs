@@ -400,6 +400,7 @@ impl Server {
                             focus: w.focus,
                             last_focus: w.last_focus,
                             zoomed: w.zoomed,
+                            broadcast: w.broadcast,
                             arrangement: w.arrangement.map(|a| a.to_number()),
                             layout_cols: area.w,
                             layout_rows: area.h,
@@ -703,6 +704,7 @@ impl Server {
                     focus: w.focus,
                     last_focus: w.last_focus,
                     zoomed: w.zoomed,
+                    broadcast: w.broadcast,
                     arrangement: w
                         .arrangement
                         .and_then(crate::layout::Arrangement::from_number),

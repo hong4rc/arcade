@@ -117,6 +117,7 @@ pub fn label_of(command: &str, args: &[String]) -> String {
         "window.list" => "window list",
         "window.layout-next" => "next layout",
         "window.layout-even" => "even layout",
+        "window.broadcast" => "type into every pane",
         "window.select" => "go to window N",
         "session.list" => "session list",
         "session.new" => "new session",

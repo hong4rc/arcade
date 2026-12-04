@@ -220,7 +220,9 @@ impl Screen {
     ///
     /// `marked` are panes out of focus that carry a state, each with the style its edges take,
     /// most urgent first; they follow the same rules as the focused pane, and where a cell would
-    /// be claimed by both the focused pane and a marked one, the marked one wins.
+    /// be claimed by both the focused pane and a marked one, the marked one wins. The cells that
+    /// are neither the focused pane's nor a marked pane's take `plain`: `Role::Divider`, or
+    /// `Role::DividerBroadcast` in a window where what is typed goes to every pane.
     pub fn draw_dividers(
         &mut self,
         dividers: &[Divider],
@@ -228,6 +230,7 @@ impl Screen {
         focus: Option<Rect>,
         panes: &[Rect],
         marked: &[(Rect, Style)],
+        plain: Role,
     ) {
         // Every cell that holds a divider, and whether its line runs top to bottom, so that a
         // cell where two dividers meet can be drawn with the sign that joins them.
@@ -335,7 +338,7 @@ impl Screen {
                         theme::style(if focus.is_some_and(touches) {
                             Role::DividerFocus
                         } else {
-                            Role::Divider
+                            plain
                         })
                     });
                 let (left, right) = (horizontal_at(x.wrapping_sub(1), y), horizontal_at(x + 1, y));
@@ -527,6 +530,8 @@ mod tests {
                             '#'
                         } else if style == plain {
                             '.'
+                        } else if style == theme::style(Role::DividerBroadcast) {
+                            'b'
                         } else {
                             ' '
                         }
@@ -558,8 +563,30 @@ mod tests {
     fn drawn(h: u16, dividers: &[Divider], panes: &[Rect], focus: usize) -> Vec<String> {
         let mut screen = Screen::new();
         screen.resize(11, h);
-        screen.draw_dividers(dividers, 0, Some(panes[focus]), panes, &[]);
+        screen.draw_dividers(dividers, 0, Some(panes[focus]), panes, &[], Role::Divider);
         map(&screen, 11, h)
+    }
+
+    /// In a window where what is typed goes to every pane, the dividers that are not the focused
+    /// pane's take the broadcast colour; the focused pane's edges keep the focus colour.
+    #[test]
+    fn a_broadcast_window_draws_its_plain_dividers_in_the_broadcast_colour() {
+        let side = [Rect::new(0, 0, 5, 6), Rect::new(6, 0, 5, 6)];
+        let mut screen = Screen::new();
+        screen.resize(11, 6);
+        screen.draw_dividers(
+            &[vertical(5, 0, 6)],
+            0,
+            Some(side[0]),
+            &side,
+            &[],
+            Role::DividerBroadcast,
+        );
+        let column: String = map(&screen, 11, 6)
+            .iter()
+            .map(|row| row.chars().nth(5).unwrap())
+            .collect();
+        assert_eq!(column, "###bbb");
     }
 
     #[test]
@@ -633,6 +660,7 @@ mod tests {
             Some(side[0]),
             &side,
             &[(side[1], notice)],
+            Role::Divider,
         );
         let column: String = map_with_notice(&screen, 11, 6, notice)
             .iter()
@@ -642,7 +670,14 @@ mod tests {
         // With no pane in focus the notified pane's half is the only one coloured.
         let mut screen = Screen::new();
         screen.resize(11, 6);
-        screen.draw_dividers(&[vertical(5, 0, 6)], 0, None, &side, &[(side[1], notice)]);
+        screen.draw_dividers(
+            &[vertical(5, 0, 6)],
+            0,
+            None,
+            &side,
+            &[(side[1], notice)],
+            Role::Divider,
+        );
         let column: String = map_with_notice(&screen, 11, 6, notice)
             .iter()
             .map(|row| row.chars().nth(5).unwrap())
@@ -658,7 +693,14 @@ mod tests {
         // that both touch (the vertical line down to the corner) are the notified pane's.
         let mut screen = Screen::new();
         screen.resize(11, 7);
-        screen.draw_dividers(&dividers, 0, Some(panes[0]), &panes, &[(panes[1], notice)]);
+        screen.draw_dividers(
+            &dividers,
+            0,
+            Some(panes[0]),
+            &panes,
+            &[(panes[1], notice)],
+            Role::Divider,
+        );
         assert_eq!(
             map_with_notice(&screen, 11, 7, notice),
             [
@@ -831,6 +873,7 @@ mod tests {
             Some(Rect::new(0, 1, 5, 6)),
             &[Rect::new(0, 1, 5, 6), Rect::new(6, 1, 5, 6)],
             &[],
+            Role::Divider,
         );
         assert_eq!(
             map(&screen, 11, 7)[1..],
@@ -935,7 +978,7 @@ mod link_tests {
             len: 1,
             vertical: true,
         };
-        screen.draw_dividers(&[divider], 0, None, &[], &[]);
+        screen.draw_dividers(&[divider], 0, None, &[], &[], Role::Divider);
         assert_eq!(spans(&screen), [(0, 4), (5, 10)]);
         screen.set_row(0, text_cells("status", Style::default()));
         assert!(spans(&screen).is_empty());

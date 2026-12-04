@@ -582,6 +582,7 @@ impl Keymap {
         bind(t, ch('!'), "pane.break", &[], false);
         bind(t, ch(' '), "window.layout-next", &[], true);
         bind(t, ch('='), "window.layout-even", &[], false);
+        bind(t, ch('B'), "window.broadcast", &[], false);
         bind(t, ch('c'), "window.new", &[], false);
         for n in 1..=9u32 {
             let digit = char::from_digit(n, 10).unwrap_or('1');

@@ -351,6 +351,9 @@ struct Window {
     last_focus: Option<PaneId>,
     /// The focused pane fills the whole window; the layout underneath is kept.
     zoomed: bool,
+    /// What is typed into the focused pane goes to every pane of the window
+    /// (`window.broadcast`).
+    broadcast: bool,
     /// The arrangement `window.layout-next` applied last, which it goes on from.
     arrangement: Option<crate::layout::Arrangement>,
     /// A floating pane over the window (`arcade popup`). Its pane is in `Server::panes` but not in
@@ -1988,6 +1991,7 @@ impl Server {
                     focus: pane_id,
                     last_focus: None,
                     zoomed: false,
+                    broadcast: false,
                     arrangement: None,
                     popup: None,
                 }],

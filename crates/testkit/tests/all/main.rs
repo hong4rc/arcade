@@ -2,6 +2,7 @@ mod alternate;
 #[path = "bar-message.rs"]
 mod bar_message;
 mod blink;
+mod broadcast;
 mod buffers;
 mod capture;
 mod command_marks;

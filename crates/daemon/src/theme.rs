@@ -24,6 +24,8 @@ pub enum Role {
     Divider,
     /// The part of a divider that touches the focused pane.
     DividerFocus,
+    /// The rest of the dividers of a window where what is typed goes to every pane.
+    DividerBroadcast,
     /// The floating list: the lines that are not chosen, and its filter line.
     Picker,
     /// The frame of the floating list.
@@ -92,6 +94,7 @@ mod palette {
     pub const PINK: Color = Color::Rgb(0xf4, 0xb8, 0xe4);
     pub const TEAL: Color = Color::Rgb(0x81, 0xc8, 0xbe);
     pub const BLUE: Color = Color::Rgb(0x8c, 0xaa, 0xee);
+    pub const PEACH: Color = Color::Rgb(0xef, 0x9f, 0x76);
 }
 
 fn on(fg: Color, bg: Color) -> Style {
@@ -221,6 +224,13 @@ pub fn style(role: Role) -> Style {
         },
         Role::DividerFocus => Style {
             fg: palette::MAUVE,
+            bold: true,
+            ..Style::default()
+        },
+        // A colour no state and no focus uses, so a window that types into every pane is seen
+        // at once from the panes themselves.
+        Role::DividerBroadcast => Style {
+            fg: palette::PEACH,
             bold: true,
             ..Style::default()
         },
@@ -830,6 +840,8 @@ pub enum Symbol {
     Zoomed,
     /// Marks the tab of a window with a pane whose output is being copied into a command.
     Piped,
+    /// Marks the tab of a window where what is typed goes to every pane.
+    Broadcast,
     /// The round ends of a block on the bar (the powerline half circles, which need a font that
     /// has them) and the icon in front of the session's name.
     PillCapLeft,
@@ -888,6 +900,7 @@ pub fn symbol(symbol: Symbol) -> &'static str {
         Symbol::DividerCross => "┼",
         Symbol::Zoomed => "[Z]",
         Symbol::Piped => "[P]",
+        Symbol::Broadcast => "[B]",
         Symbol::PillCapLeft => "\u{e0b6}",
         Symbol::PillCapRight => "\u{e0b4}",
         Symbol::SessionIcon => "\u{e795} ",
@@ -1242,7 +1255,10 @@ mod tests {
             // true: has its own background, so the pair is checked; false: sits on whatever is
             // under it (the dividers) or only draws a line under text.
             match role {
-                Role::Divider | Role::DividerFocus | Role::LinkUnderline => false,
+                Role::Divider
+                | Role::DividerFocus
+                | Role::DividerBroadcast
+                | Role::LinkUnderline => false,
                 Role::StatusBar
                 | Role::Indicator
                 | Role::MessageInfo
@@ -1286,6 +1302,7 @@ mod tests {
             Role::PromptText,
             Role::Divider,
             Role::DividerFocus,
+            Role::DividerBroadcast,
             Role::Picker,
             Role::PickerFrame,
             Role::PickerTitle,
@@ -1338,6 +1355,7 @@ mod tests {
         for (name, fg) in [
             ("divider", style(Role::Divider).fg),
             ("focus", style(Role::DividerFocus).fg),
+            ("broadcast", style(Role::DividerBroadcast).fg),
         ] {
             let on_mantle = contrast_of(fg, palette::MANTLE);
             let on_base = contrast_of(fg, base);
@@ -1373,7 +1391,18 @@ mod tests {
                 default_tint_colour(tint),
                 "{tint:?}"
             );
+            // The broadcast colour is no state's either, so it is not read as one.
+            assert_ne!(
+                style(Role::DividerBroadcast).fg,
+                default_tint_colour(tint),
+                "{tint:?}"
+            );
         }
+        assert_ne!(style(Role::DividerBroadcast).fg, style(Role::Divider).fg);
+        assert_ne!(
+            style(Role::DividerBroadcast).fg,
+            style(Role::DividerFocus).fg
+        );
     }
 
     /// Prints the ratios (run with `--nocapture`) for the report.
