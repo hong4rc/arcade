@@ -68,6 +68,21 @@ pub(super) fn window_command(
         })
 }
 
+/// A long command ended well in a pane of `w` that is not drawn (another pane is zoomed) and
+/// nobody has looked at it since.
+fn hidden_pane_finished(panes: &HashMap<u64, Pane>, w: &Window) -> bool {
+    let shown = w.visible_rects();
+    w.layout
+        .rects()
+        .into_iter()
+        .filter(|(p, _)| !shown.iter().any(|(s, _)| s == p))
+        .any(|(p, _)| {
+            panes
+                .get(&p)
+                .is_some_and(|p| p.command.finished == Some(true))
+        })
+}
+
 /// What one pane says about its command.
 pub(super) fn pane_command(
     track: &crate::shellmarks::Track,
@@ -124,6 +139,11 @@ fn status_info(
                 };
                 if tab.current && config.quiet_current_tab {
                     crate::status::keep_only_wanted(&mut tab);
+                    // A pane that a zoomed pane hides cannot be seen: the end of its long
+                    // command is the only way you learn of it, so it stays on the tab.
+                    if tab.command.is_none() && hidden_pane_finished(panes, w) {
+                        tab.command = Some(status::CommandMark::FinishedWell);
+                    }
                 }
                 tab
             })

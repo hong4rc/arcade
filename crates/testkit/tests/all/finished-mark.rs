@@ -166,3 +166,44 @@ fn a_command_that_ends_while_the_terminal_is_not_looked_at_leaves_a_mark_that_go
         client.status_row()
     );
 }
+
+/// With the quiet current tab (the default) the tab of the window in view shows no end of a
+/// command, except one in a pane that a zoomed pane hides: that pane cannot be seen, so the mark
+/// is the only way to learn of it.
+#[test]
+fn the_tab_in_view_keeps_the_end_of_a_command_in_a_pane_hidden_by_a_zoom() {
+    let dir = std::env::temp_dir().join(format!("arc-finished-quiet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[status]\nfinished-after = 1\n").unwrap();
+    let daemon = TestDaemon::start_with(|c| c.config_path = Some(path.clone()));
+    let mut client = daemon.attach(AttachOptions::new().size(100, 30)).unwrap();
+    client.wait_for_prompt().unwrap();
+    long_command(&mut client, 2, 0);
+    let (ok, why) = daemon.command("pane.split-right", &[]).unwrap();
+    assert!(ok, "{why}");
+    let (ok, why) = daemon.command("pane.zoom", &[]).unwrap();
+    assert!(ok, "{why}");
+    assert!(
+        client.wait_until(Duration::from_secs(6), bar_has_mark),
+        "no mark: {}",
+        client.status_row()
+    );
+    let (ok, why) = daemon.command("pane.zoom", &[]).unwrap();
+    assert!(ok, "{why}");
+    assert!(
+        client.wait_until(Duration::from_secs(2), |c| !bar_has_mark(c)),
+        "the mark stayed: {}",
+        client.status_row()
+    );
+    // The same command ending in a pane that is drawn (the right one, the focus gone to the
+    // left one) leaves nothing on the tab in view.
+    long_command(&mut client, 2, 0);
+    let (ok, why) = daemon.command("pane.focus-left", &[]).unwrap();
+    assert!(ok, "{why}");
+    assert!(
+        !client.wait_until(Duration::from_secs(4), bar_has_mark),
+        "a mark on the tab in view: {}",
+        client.status_row()
+    );
+}
