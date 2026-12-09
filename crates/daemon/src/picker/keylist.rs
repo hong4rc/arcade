@@ -102,6 +102,7 @@ pub fn label_of(command: &str, args: &[String]) -> String {
         "buffer.list" => "choose a buffer",
         "popup.close" => "close popup",
         "popup.open" => "open popup",
+        "popup.toggle" => "show or hide popup",
         "pane.break" => "break to window",
         "pane.capture-keys" => "key capture (records typing)",
         "pane.move" => "move pane (tree)",

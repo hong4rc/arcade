@@ -55,17 +55,19 @@ pub(super) fn fields(args: &[String]) -> HashMap<&str, &str> {
 }
 
 impl Server {
-    /// The pane the client of the session is looking at, when it has a client.
+    /// The pane the client of the session is looking at, when it has a client: the popup shown
+    /// over the window, else the pane in focus.
     fn seen_pane(session: &Session) -> Option<u64> {
-        session
-            .client
-            .filter(|_| session.host_focused)
-            .map(|_| session.current_window().focus)
+        session.client.filter(|_| session.host_focused).map(|_| {
+            let window = session.current_window();
+            window.shown_popup().map_or(window.focus, |p| p.pane)
+        })
     }
 
     /// Every pane drawn on the screen of the client, when it has a client and its host terminal
     /// has the focus: a glance at a window is a glance at all the panes it shows. In a zoomed
-    /// window only the zoomed pane is drawn, so only that one is looked at. These are the panes
+    /// window only the zoomed pane is drawn, so only that one is looked at; a popup shown over the
+    /// window is looked at too, and a hidden one is not. These are the panes
     /// that lose what goes away at a glance (`clear-on-focus`, and the mark a command leaves);
     /// the pane in focus alone is still the one that counts for typing, for the next-notification
     /// key and for what is sent out to the host terminal (`seen_pane`).
@@ -73,11 +75,12 @@ impl Server {
         if session.client.is_none() || !session.host_focused {
             return Vec::new();
         }
-        session
-            .current_window()
+        let window = session.current_window();
+        window
             .visible_rects()
             .into_iter()
             .map(|(pane, _)| pane)
+            .chain(window.shown_popup().map(|p| p.pane))
             .collect()
     }
 

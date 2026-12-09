@@ -129,6 +129,9 @@ pub enum Command {
     PopupOpen(Vec<String>),
     /// Close the popup over the window shown.
     PopupClose,
+    /// Over the window shown: open a popup running the words given (the shell with none) when
+    /// there is none, hide it when it is shown, show it when it is hidden.
+    PopupToggle(Vec<String>),
     /// Clear the notification of the pane that has the focus, or of every pane.
     NotificationClear,
     NotificationClearAll,
@@ -271,7 +274,12 @@ const NAMES: &[(&str, Command)] = &[
 
 /// Commands that take an argument, and so are not in [`NAMES`] with a plain form.
 #[cfg_attr(not(test), allow(dead_code))] // the configuration file checks names with it
-const WITH_ARGUMENT: &[&str] = &["window.select", "session.switch", "popup.open"];
+const WITH_ARGUMENT: &[&str] = &[
+    "window.select",
+    "session.switch",
+    "popup.open",
+    "popup.toggle",
+];
 
 /// Whether `name` is a command of the key and configuration surface.
 #[cfg_attr(not(test), allow(dead_code))] // the configuration file checks names with it
@@ -307,6 +315,7 @@ pub fn parse(name: &str, args: &[String]) -> Result<Command, String> {
             .map(Command::SessionSwitch)
             .ok_or_else(|| "session.switch needs a session name".to_string()),
         "popup.open" => Ok(Command::PopupOpen(args.to_vec())),
+        "popup.toggle" => Ok(Command::PopupToggle(args.to_vec())),
         "window.new" => Ok(Command::WindowNew(optional())),
         "window.rename" => Ok(Command::WindowRename(optional())),
         "window.move-to-session" => Ok(Command::WindowMoveToSession(optional())),

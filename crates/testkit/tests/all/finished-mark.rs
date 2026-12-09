@@ -207,3 +207,50 @@ fn the_tab_in_view_keeps_the_end_of_a_command_in_a_pane_hidden_by_a_zoom() {
         client.status_row()
     );
 }
+
+/// A long command that ends in a hidden popup leaves the mark on the tab of the window in view,
+/// with the quiet current tab on: the popup cannot be seen. Showing the popup takes it away.
+#[test]
+fn a_command_that_ends_in_a_hidden_popup_leaves_the_mark_on_the_tab_in_view() {
+    let dir = std::env::temp_dir().join(format!("arc-finished-popup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[status]\nfinished-after = 1\n").unwrap();
+    let daemon = TestDaemon::start_with(|c| c.config_path = Some(path.clone()));
+    let mut client = daemon.attach(AttachOptions::new().size(100, 30)).unwrap();
+    client.wait_for_prompt().unwrap();
+    let toggle = |client: &mut TestClient| {
+        client.send(b"\x1b[109;5u");
+        client.send(b".");
+    };
+    toggle(&mut client);
+    assert!(
+        client.wait_until(Duration::from_secs(5), |c| c.screen_text().contains('┌')),
+        "{}",
+        client.screen_text()
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    long_command(&mut client, 2, 0);
+    std::thread::sleep(Duration::from_millis(300));
+    toggle(&mut client);
+    // The bar's message on hiding starts with a dot of its own: only the tabs, left of it, count.
+    let tab_has_mark = |c: &mut TestClient| {
+        let row = c.status_row();
+        row.split(&format!("{MARK} popup hidden"))
+            .next()
+            .unwrap_or("")
+            .contains(MARK)
+    };
+    assert!(!tab_has_mark(&mut client), "{}", client.status_row());
+    assert!(
+        client.wait_until(Duration::from_secs(6), tab_has_mark),
+        "no mark: {}",
+        client.status_row()
+    );
+    toggle(&mut client);
+    assert!(
+        client.wait_until(Duration::from_secs(3), |c| !tab_has_mark(c)),
+        "the mark stayed: {}",
+        client.status_row()
+    );
+}

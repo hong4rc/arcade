@@ -842,6 +842,8 @@ pub enum Symbol {
     Piped,
     /// Marks the tab of a window where what is typed goes to every pane.
     Broadcast,
+    /// Marks the tab of a window with a hidden popup, whose program goes on.
+    PopupHidden,
     /// The round ends of a block on the bar (the powerline half circles, which need a font that
     /// has them) and the icon in front of the session's name.
     PillCapLeft,
@@ -901,6 +903,7 @@ pub fn symbol(symbol: Symbol) -> &'static str {
         Symbol::Zoomed => "[Z]",
         Symbol::Piped => "[P]",
         Symbol::Broadcast => "[B]",
+        Symbol::PopupHidden => "[H]",
         Symbol::PillCapLeft => "\u{e0b6}",
         Symbol::PillCapRight => "\u{e0b4}",
         Symbol::SessionIcon => "\u{e795} ",

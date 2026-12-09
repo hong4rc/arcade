@@ -609,6 +609,7 @@ impl Keymap {
         bind(t, ch(']'), "pane.paste", &[], false);
         bind(t, ch('b'), "buffer.list", &[], false);
         bind(t, ch('P'), "popup.close", &[], false);
+        bind(t, ch('.'), "popup.toggle", &[], false);
         bind(t, ch(':'), "command.list", &[], false);
         bind(t, ch('?'), "keys.list", &[], false);
         bind(t, ch('d'), "session.detach", &[], false);

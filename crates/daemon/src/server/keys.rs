@@ -632,7 +632,7 @@ impl Server {
             && self
                 .sessions
                 .get(&session_id)
-                .is_some_and(|s| s.current_window().popup.is_some())
+                .is_some_and(|s| s.current_window().shown_popup().is_some())
         {
             self.set_error(
                 session_id,
@@ -714,10 +714,12 @@ impl Server {
         let (ok, output) = self.run_command(&binding.command, &binding.args, Some(pane));
         if !ok {
             self.set_error(session_id, &output);
-        } else if matches!(
-            binding.command.as_str(),
-            "arcade.reload-config" | "window.broadcast"
-        ) {
+        } else if !output.is_empty()
+            && matches!(
+                binding.command.as_str(),
+                "arcade.reload-config" | "window.broadcast" | "popup.toggle"
+            )
+        {
             self.set_message(session_id, &output);
         }
     }

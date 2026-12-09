@@ -1077,11 +1077,12 @@ impl Server {
             .map(|s| s.id)
     }
 
-    /// The pane that gets what is typed: the popup over the window shown, else the pane in focus.
+    /// The pane that gets what is typed: the popup shown over the window shown, else the pane in
+    /// focus.
     fn input_pane_of(&self, session_id: u64) -> Option<u64> {
         self.sessions.get(&session_id).map(|s| {
             let window = s.current_window();
-            window.popup.as_ref().map_or(window.focus, |p| p.pane)
+            window.shown_popup().map_or(window.focus, |p| p.pane)
         })
     }
 
@@ -1635,9 +1636,9 @@ impl Server {
                         idle_panes.extend(s.all_panes());
                     }
                 }
-                // A popup lasts only while someone looks at it.
+                // A popup is hidden while nobody looks at it; what runs in it goes on.
                 for session in gone_from {
-                    self.close_session_popups(session);
+                    self.hide_session_popups(session);
                 }
                 for pane in idle_panes {
                     if let Some(pane) = self.panes.get_mut(&pane) {
@@ -2034,7 +2035,7 @@ impl Server {
         }) else {
             return;
         };
-        self.close_session_popups(session_id);
+        self.hide_session_popups(session_id);
         self.release_client_images(client_id);
         self.send_output(client_id, crate::render::MOUSE_OFF);
         // The bar of a progress report must not stay behind in the terminal.

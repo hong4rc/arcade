@@ -496,6 +496,7 @@ impl Server {
             Command::NotificationList => Ok(self.notification_lines()),
             Command::BufferList => Ok(self.buffer_lines()),
             Command::PopupClose => self.popup_close_command(ctx.session),
+            Command::PopupToggle(words) => self.toggle_popup(ctx, words),
             Command::PopupOpen(words) => self
                 .open_popup(
                     ctx,
@@ -1210,7 +1211,7 @@ impl Server {
         source.key_state.prefix = keys::PrefixState::Idle;
         source.picker = None;
         source.tree = None;
-        self.close_session_popups(from);
+        self.hide_session_popups(from);
         self.release_client_images(client);
         self.bind_client(client, target, cols, rows);
         Ok(String::new())

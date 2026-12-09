@@ -43,8 +43,8 @@ pub(super) fn tab_text(
     out
 }
 
-/// What the shells of a window's panes say about their commands, the most urgent: an error, a
-/// command that runs, then one that ended well.
+/// What the shells of a window's panes (its popup's too) say about their commands, the most
+/// urgent: an error, a command that runs, then one that ended well.
 pub(super) fn window_command(
     config: &Config,
     panes: &HashMap<u64, Pane>,
@@ -59,7 +59,9 @@ pub(super) fn window_command(
     w.layout
         .rects()
         .into_iter()
-        .filter_map(|(p, _)| panes.get(&p))
+        .map(|(p, _)| p)
+        .chain(w.popup.as_ref().map(|p| p.pane))
+        .filter_map(|p| panes.get(&p))
         .filter_map(|p| pane_command(&p.command, now, limits))
         .min_by_key(|c| match c {
             status::CommandMark::FinishedWithError => 0,
@@ -68,15 +70,17 @@ pub(super) fn window_command(
         })
 }
 
-/// A long command ended well in a pane of `w` that is not drawn (another pane is zoomed) and
-/// nobody has looked at it since.
+/// A long command ended well in a pane of `w` that is not drawn (another pane is zoomed, or it is
+/// the pane of a hidden popup) and nobody has looked at it since.
 fn hidden_pane_finished(panes: &HashMap<u64, Pane>, w: &Window) -> bool {
     let shown = w.visible_rects();
     w.layout
         .rects()
         .into_iter()
-        .filter(|(p, _)| !shown.iter().any(|(s, _)| s == p))
-        .any(|(p, _)| {
+        .map(|(p, _)| p)
+        .filter(|p| !shown.iter().any(|(s, _)| s == p))
+        .chain(w.popup.as_ref().filter(|p| p.hidden).map(|p| p.pane))
+        .any(|p| {
             panes
                 .get(&p)
                 .is_some_and(|p| p.command.finished == Some(true))
@@ -120,6 +124,7 @@ fn status_info(
                     current: w.id == s.current,
                     zoomed: w.zoomed,
                     broadcast: w.broadcast,
+                    popup_hidden: w.popup.as_ref().is_some_and(|p| p.hidden),
                     piped: w
                         .layout
                         .rects()
@@ -476,8 +481,7 @@ impl Server {
             let window = s.current_window();
             let origin = window_origin(s.rows, status_position);
             window
-                .popup
-                .as_ref()
+                .shown_popup()
                 .map(|p| p.frame(window.layout.area(), origin))
         });
         let Some(session) = self.sessions.get_mut(&session_id) else {

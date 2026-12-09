@@ -1,6 +1,9 @@
 //! `arcade popup`: a floating pane over the window shown, with a frame and a title, that takes
 //! the keys and the mouse until its program ends or it is closed.
 //!
+//! A popup can also be hidden (`popup.toggle`): it is not drawn and takes no keys, but its program
+//! goes on, and the same key shows it again as it was. The tab of its window says it is there.
+//!
 //! The popup's pane lives in `Server::panes` like any other, so `list-panes`, `capture-pane`,
 //! `send-keys` and `wait` reach it by its number; it is not in the window's layout, so no
 //! command that splits, swaps or sizes panes meets it. It is drawn over the panes on every
@@ -27,6 +30,15 @@ pub(super) struct Popup {
     pub x: Option<u16>,
     pub y: Option<u16>,
     pub title: String,
+    /// Not drawn and taking no keys, while its program goes on (`popup.toggle`).
+    pub hidden: bool,
+}
+
+impl Window {
+    /// The popup that stands over the window, drawn and taking the keys: not a hidden one.
+    pub(super) fn shown_popup(&self) -> Option<&Popup> {
+        self.popup.as_ref().filter(|p| !p.hidden)
+    }
 }
 
 /// What a request for a popup says.
@@ -126,8 +138,15 @@ impl Server {
         let window = session
             .window(ctx.window)
             .ok_or_else(|| "no such window".to_string())?;
-        if window.popup.is_some() {
-            return Err("this window has a popup: close it first".to_string());
+        match &window.popup {
+            Some(p) if p.hidden => {
+                return Err(
+                    "this window has a hidden popup: show it (popup.toggle) or close it (popup.close)"
+                        .to_string(),
+                );
+            }
+            Some(_) => return Err("this window has a popup: close it first".to_string()),
+            None => {}
         }
         let title: String = if spec.title.is_empty() {
             spec.command.join(" ")
@@ -145,6 +164,7 @@ impl Server {
             x: spec.x,
             y: spec.y,
             title,
+            hidden: false,
         };
         let inner = popup.inner(window.layout.area());
         let cwd = match spec.directory {
@@ -235,6 +255,66 @@ impl Server {
         }
     }
 
+    /// Hide every popup of a session, whose programs go on: the client that looked at them has
+    /// gone, and the popups are there, hidden, when one comes back.
+    pub(super) fn hide_session_popups(&mut self, session_id: u64) {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return;
+        };
+        for window in &mut session.windows {
+            if let Some(popup) = window.popup.as_mut() {
+                popup.hidden = true;
+            }
+        }
+        session.drag = None;
+        session.chrome_dirty = true;
+    }
+
+    /// `popup.toggle`: over the window the session shows, open a popup when there is none (with
+    /// `words` as its command, or the shell), hide it when it is shown, and show it when it is
+    /// hidden. What runs in a hidden popup goes on.
+    pub(super) fn toggle_popup(&mut self, ctx: Ctx, words: Vec<String>) -> Result<String, String> {
+        let session = self
+            .sessions
+            .get_mut(&ctx.session)
+            .ok_or_else(|| "no such session".to_string())?;
+        let Some(popup) = session
+            .window_mut(ctx.window)
+            .ok_or_else(|| "no such window".to_string())?
+            .popup
+            .as_mut()
+        else {
+            let spec = PopupSpec {
+                command: words,
+                directory: None,
+                width: DEFAULT_SIZE,
+                height: DEFAULT_SIZE,
+                x: None,
+                y: None,
+                title: String::new(),
+                close_always: false,
+            };
+            return self.open_popup(ctx, spec).map(|_| String::new());
+        };
+        popup.hidden = !popup.hidden;
+        let hidden = popup.hidden;
+        let pane = popup.pane;
+        session.relayout = true;
+        session.chrome_dirty = true;
+        // A key or a drag that began over the popup, or under it, is no longer anyone's.
+        session.drag = None;
+        if hidden {
+            self.log
+                .line(&format!("popup {pane} hidden in session {}", ctx.session));
+            Ok("popup hidden: what runs in it goes on".to_string())
+        } else {
+            self.sync_popup_size(ctx.session);
+            self.log
+                .line(&format!("popup {pane} shown in session {}", ctx.session));
+            Ok(String::new())
+        }
+    }
+
     /// Close every popup there is.
     pub(super) fn close_all_popups(&mut self) {
         let sessions: Vec<u64> = self.sessions.keys().copied().collect();
@@ -270,11 +350,11 @@ impl Server {
         self.set_pane_size(pane, inner.w, inner.h);
     }
 
-    /// The popup over the window a session shows, as the rooms it takes on the client's screen:
-    /// the frame, the pane, and the pane.
+    /// The popup shown over the window a session shows, as the room its pane takes on the
+    /// client's screen. None when the popup is hidden.
     pub(super) fn popup_rooms(&self, session: &Session) -> Option<(PaneId, Rect)> {
         let window = session.current_window();
-        let popup = window.popup.as_ref()?;
+        let popup = window.shown_popup()?;
         let origin = window_origin(session.rows, self.config.status_position);
         let inner = popup.inner(window.layout.area());
         Some((
@@ -335,6 +415,7 @@ mod tests {
             x,
             y,
             title: String::new(),
+            hidden: false,
         }
     }
 

@@ -72,6 +72,8 @@ pub struct Tab {
     pub zoomed: bool,
     /// What is typed goes to every pane of the window (`window.broadcast`).
     pub broadcast: bool,
+    /// The window has a popup that is hidden, whose program goes on (`popup.toggle`).
+    pub popup_hidden: bool,
     /// A pane of the window has its output copied into a command (`arcade pipe-pane`).
     pub piped: bool,
     /// The most urgent notification among the window's panes.
@@ -297,6 +299,12 @@ fn tab_cells_with(tab: &Tab, pieces: &[TabPiece], info: &StatusInfo) -> Vec<Cell
     if tab.broadcast {
         text.extend(text_cells(
             &format!(" {}", theme::symbol(Symbol::Broadcast)),
+            name,
+        ));
+    }
+    if tab.popup_hidden {
+        text.extend(text_cells(
+            &format!(" {}", theme::symbol(Symbol::PopupHidden)),
             name,
         ));
     }
@@ -1235,6 +1243,7 @@ mod tests {
                     current: false,
                     zoomed: false,
                     broadcast: false,
+                    popup_hidden: false,
                     piped: false,
                     notice: None,
                     progress: None,
@@ -1246,6 +1255,7 @@ mod tests {
                     current: true,
                     zoomed: true,
                     broadcast: false,
+                    popup_hidden: false,
                     piped: false,
                     notice: None,
                     progress: None,
@@ -2098,6 +2108,7 @@ mod tests {
             current: false,
             zoomed: false,
             broadcast: false,
+            popup_hidden: false,
             piped: false,
             notice: None,
             progress: None,
@@ -2314,6 +2325,7 @@ mod tests {
             current: false,
             zoomed: false,
             broadcast: false,
+            popup_hidden: false,
             piped: false,
             notice,
             progress,
@@ -2370,6 +2382,7 @@ mod tests {
                 current: false,
                 zoomed: false,
                 broadcast: false,
+                popup_hidden: false,
                 piped: false,
                 notice,
                 progress,
@@ -2534,6 +2547,7 @@ mod tests {
                 current: false,
                 zoomed: false,
                 broadcast: false,
+                popup_hidden: false,
                 piped: false,
                 notice: None,
                 progress: None,
@@ -2649,6 +2663,7 @@ mod tests {
             current,
             zoomed: true,
             broadcast: false,
+            popup_hidden: false,
             piped: false,
             notice: Some(Class::Input),
             progress: Some(arcade_term::Progress {
@@ -2830,6 +2845,7 @@ mod tests {
             current,
             zoomed: false,
             broadcast: false,
+            popup_hidden: false,
             piped: false,
             notice,
             progress: None,
@@ -3131,6 +3147,7 @@ mod tests {
                 current: n == tabs / 2,
                 zoomed: false,
                 broadcast: false,
+                popup_hidden: false,
                 piped: false,
                 notice: None,
                 progress: None,
@@ -3459,6 +3476,7 @@ mod tests {
                     current: false,
                     zoomed: false,
                     broadcast: false,
+                    popup_hidden: false,
                     piped: false,
                     notice: Some(Class::Input),
                     progress: None,
@@ -3480,6 +3498,7 @@ mod tests {
                     current: number == 1,
                     zoomed: false,
                     broadcast: false,
+                    popup_hidden: false,
                     piped: false,
                     notice: None,
                     progress: None,
@@ -3622,6 +3641,7 @@ mod tests {
                 current: number == 3,
                 zoomed: false,
                 broadcast: false,
+                popup_hidden: false,
                 piped: false,
                 notice,
                 progress,

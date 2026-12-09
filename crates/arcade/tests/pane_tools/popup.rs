@@ -160,8 +160,9 @@ fn a_popup_goes_with_its_window() {
     assert!(state_of(&daemon, &base).is_none());
 }
 
+/// A popup is hidden, not closed, when its client detaches: its program goes on.
 #[test]
-fn a_popup_goes_when_the_client_detaches() {
+fn a_popup_stays_hidden_with_its_program_when_the_client_detaches() {
     let daemon = TestDaemon::start();
     let mut client = daemon
         .attach(
@@ -179,7 +180,8 @@ fn a_popup_goes_when_the_client_detaches() {
     let id = popup(&daemon, base, &["sleep", "600"]);
     expect_state(&daemon, &id, "popup");
     client.detach();
-    expect_gone(&daemon, &id);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    expect_state(&daemon, &id, "popup");
 }
 
 #[test]

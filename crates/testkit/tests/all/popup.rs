@@ -224,3 +224,142 @@ fn a_large_paste_into_a_popup_arrives_complete() {
         "the pasted bytes arrived changed"
     );
 }
+
+/// The prefix and `.` (`popup.toggle`).
+fn toggle(client: &mut TestClient) {
+    client.send(PREFIX);
+    client.send(b".");
+}
+
+fn wait_framed(client: &mut TestClient, wanted: bool) {
+    assert!(
+        client.wait_until(WAIT, |c| framed(c) == wanted),
+        "the frame is {}:\n{}",
+        if wanted { "not there" } else { "still there" },
+        client.screen_text()
+    );
+}
+
+fn inside_frame(client: &mut TestClient) -> String {
+    client.region(26, 8, 48, 13).join("\n")
+}
+
+/// The prefix and `.` opens a shell in a popup; the same key hides it while what runs in it goes
+/// on, the keys go back to the pane and the tab says a popup is hidden; again, and it is there as
+/// it was, with what it printed while hidden.
+#[test]
+fn prefix_then_dot_opens_a_shell_that_hides_and_comes_back_with_its_program_gone_on() {
+    let daemon = TestDaemon::start();
+    let mut client = client_with_shell(&daemon);
+    toggle(&mut client);
+    wait_framed(&mut client, true);
+    assert!(
+        client.wait_until(WAIT, |c| inside_frame(c).contains('$')),
+        "no shell in the popup:\n{}",
+        client.screen_text()
+    );
+    client.type_line("sleep 1; echo bg-$((40+2))");
+    toggle(&mut client);
+    wait_framed(&mut client, false);
+    assert!(
+        client.wait_until(WAIT, |c| c.status_row().contains("[H]")),
+        "{}",
+        client.status_row()
+    );
+    // The pane under it takes the keys.
+    client.type_line("echo under-$((1+1))");
+    client.wait_for_row("under-2").unwrap();
+    // The command in the hidden popup ends while it is hidden; nothing of it is drawn.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(
+        !client.screen_text().contains("bg-42"),
+        "{}",
+        client.screen_text()
+    );
+    toggle(&mut client);
+    wait_framed(&mut client, true);
+    assert!(
+        client.wait_until(WAIT, |c| inside_frame(c).contains("bg-42")),
+        "what the popup printed while hidden is not there:\n{}",
+        client.screen_text()
+    );
+    assert!(
+        !inside_frame(&mut client).contains("under-2"),
+        "{}",
+        client.screen_text()
+    );
+    assert!(
+        client.wait_until(WAIT, |c| !c.status_row().contains("[H]")),
+        "{}",
+        client.status_row()
+    );
+    // It takes the keys again, and the shell's exit closes it.
+    client.type_line("exit");
+    wait_framed(&mut client, false);
+    assert!(!client.status_row().contains("[H]"));
+}
+
+/// A popup is hidden, not closed, when its client detaches: what runs in it goes on, and the next
+/// client finds it hidden, ready to be shown.
+#[test]
+fn a_popup_is_hidden_when_its_client_detaches_and_found_again_after() {
+    let daemon = TestDaemon::start();
+    let mut client = daemon
+        .attach(AttachOptions::new().size(101, 31).named("keep"))
+        .expect("attach");
+    client.wait_for_prompt().unwrap();
+    toggle(&mut client);
+    wait_framed(&mut client, true);
+    assert!(client.wait_until(WAIT, |c| inside_frame(c).contains('$')));
+    client.type_line("sleep 1; echo kept-$((3+4))");
+    client.detach();
+    drop(client);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let mut client = daemon
+        .attach(AttachOptions::new().size(101, 31).existing(Some("keep")))
+        .expect("attach");
+    assert!(
+        client.wait_until(WAIT, |c| c.status_row().contains("[H]")),
+        "{}",
+        client.status_row()
+    );
+    assert!(!framed(&mut client));
+    toggle(&mut client);
+    wait_framed(&mut client, true);
+    assert!(
+        client.wait_until(WAIT, |c| inside_frame(c).contains("kept-7")),
+        "{}",
+        client.screen_text()
+    );
+}
+
+/// While a popup is hidden the pane commands work, and opening another popup over it is refused
+/// with the way to show it.
+#[test]
+fn a_hidden_popup_leaves_the_pane_commands_alone_and_refuses_a_second_popup() {
+    let daemon = TestDaemon::start();
+    let mut client = client_with_shell(&daemon);
+    toggle(&mut client);
+    wait_framed(&mut client, true);
+    toggle(&mut client);
+    wait_framed(&mut client, false);
+    client.send(PREFIX);
+    client.send(b"z");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        !client.screen_text().contains("a popup is open"),
+        "{}",
+        client.screen_text()
+    );
+    let (ok, why) = daemon.command("popup.open", &["cat"]).unwrap();
+    assert!(!ok);
+    assert!(why.contains("hidden popup"), "{why}");
+    // Closing it works while it is hidden, and the mark goes.
+    let (ok, why) = daemon.command("popup.close", &[]).unwrap();
+    assert!(ok, "{why}");
+    assert!(
+        client.wait_until(WAIT, |c| !c.status_row().contains("[H]")),
+        "{}",
+        client.status_row()
+    );
+}
