@@ -3,9 +3,13 @@
 # Zig compiler for macOS in the mounted .tools directory is left alone.
 FROM rust:1.98-bookworm
 
+# The tests start their programs with LANG=en_US.UTF-8, as on the Mac. Without that locale perl
+# prints a warning first, and the tests that read a program's output find it out of place.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl xz-utils neovim procps \
- && rm -rf /var/lib/apt/lists/*
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils neovim procps locales \
+ && rm -rf /var/lib/apt/lists/* \
+ && sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen \
+ && locale-gen
 
 # The toolchain version and components come from rust-toolchain.toml; install them up front so a
 # test run does not need the network for them.

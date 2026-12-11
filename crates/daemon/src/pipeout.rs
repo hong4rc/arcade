@@ -337,9 +337,22 @@ mod tests {
         )
         .unwrap();
         let block = vec![b'x'; 1024 * 1024];
-        // The thread may take one block into the pipe's own buffer; the rest queues, then drops.
+        // The thread takes the first block and stays in its write, since the command never reads
+        // and a block is larger than the pipe's own buffer. Wait for that first, or the thread may
+        // take it only once the queue has begun to drop, which makes room and a second report.
+        handle.feed(&block);
+        assert_eq!(handle.push(), None);
+        let mut sent = block.len();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while handle.shared.state.lock().unwrap().queued > 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the thread never took the first block"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The rest queues, then drops.
         let mut said = Vec::new();
-        let mut sent = 0usize;
         for _ in 0..40 {
             handle.feed(&block);
             sent += block.len();
