@@ -243,12 +243,23 @@ fn a_client_that_does_not_read_is_not_sent_images_without_end() {
     line.extend(std::iter::repeat_n(b'A', 60 * 1024));
     line.extend_from_slice(b"\x1b\\");
     std::fs::write(&one, &line).unwrap();
-    // About 18 MiB of images, written while the client reads nothing.
+    // About 18 MiB of images, written while the client reads nothing. The shell makes a file once
+    // the last one is written, which the test waits for without reading the client: a busy
+    // machine can take longer than any fixed sleep, and a client that reads may be sent images.
+    let written = dir.join("written");
     client.type_line(&format!(
-        "i=0; while [ $i -lt 300 ]; do cat {}; i=$((i+1)); done; echo done-$((20+22))",
-        one.display()
+        "i=0; while [ $i -lt 300 ]; do cat {}; i=$((i+1)); done; touch {}; echo done-$((20+22))",
+        one.display(),
+        written.display()
     ));
-    std::thread::sleep(Duration::from_secs(4));
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !written.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the images were never all written"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     client.wait_for_text("done-42").unwrap();
     settle(&mut client);
     let received: usize = client.host_images.iter().map(Vec::len).sum();
