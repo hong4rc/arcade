@@ -433,9 +433,9 @@ fn resize_pane_sets_a_size_moves_a_divider_and_zooms() {
     assert!(why.contains("too small"), "{why}");
     let why = fails(&daemon, None, &["resize-pane", "-t", &first_text]);
     assert!(why.contains("needs"), "{why}");
-    // Zoom toggles: the zoomed pane fills the window, then it goes back.
+    // Zoom toggles: the zoomed pane fills the window inside its frame, then it goes back.
     ok(&daemon, None, &["resize-pane", "-t", &first_text, "-Z"]);
-    assert_eq!(width(first), 100, "zoomed");
+    assert_eq!(width(first), 98, "zoomed");
     ok(&daemon, None, &["resize-pane", "-t", &first_text, "-Z"]);
     assert!(width(first) < 100);
 }

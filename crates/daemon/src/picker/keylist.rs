@@ -95,6 +95,7 @@ pub fn label_of(command: &str, args: &[String]) -> String {
         "pane.split-right" => "split to the right",
         "pane.split-down" => "split downward",
         "pane.zoom" => "zoom",
+        "pane.zen" => "zen: pane only",
         "pane.copy-info" => "copy pane info",
         "pane.display-numbers" => "show pane numbers",
         "pane.close" => "close pane",

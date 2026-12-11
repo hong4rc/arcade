@@ -72,8 +72,8 @@ pub(super) fn window_command(
 
 /// A long command ended well in a pane of `w` that is not drawn (another pane is zoomed, or it is
 /// the pane of a hidden popup) and nobody has looked at it since.
-fn hidden_pane_finished(panes: &HashMap<u64, Pane>, w: &Window) -> bool {
-    let shown = w.visible_rects();
+fn hidden_pane_finished(panes: &HashMap<u64, Pane>, w: &Window, zen: bool) -> bool {
+    let shown = w.visible_rects(zen);
     w.layout
         .rects()
         .into_iter()
@@ -147,7 +147,7 @@ fn status_info(
                     crate::status::keep_only_wanted(&mut tab);
                     // A pane that a zoomed pane hides cannot be seen: the end of its long
                     // command is the only way you learn of it, so it stays on the tab.
-                    if tab.command.is_none() && hidden_pane_finished(panes, w) {
+                    if tab.command.is_none() && hidden_pane_finished(panes, w, s.zen) {
                         tab.command = Some(status::CommandMark::FinishedWell);
                     }
                 }
@@ -406,7 +406,7 @@ impl Server {
         let mut heavy = false;
         for (pane_id, _) in s
             .current_window()
-            .visible_rects()
+            .visible_rects(s.zen)
             .into_iter()
             .chain(self.popup_rooms(s))
         {
@@ -456,7 +456,12 @@ impl Server {
     /// Build the screen update for a session's client and queue it.
     pub(super) fn build_frame_for(&mut self, session_id: u64) {
         stage_mark!(DaemonFrameStart);
-        let status_position = self.config.status_position;
+        let status_position = self
+            .sessions
+            .get(&session_id)
+            .map_or(self.config.status_position, |s| {
+                s.bar(self.config.status_position)
+            });
         let unlock_key = self.unlock_key_name();
         let blink_dim = self.blink_dim_at(Instant::now());
         let number_phase = self.number_phase_at(Instant::now());
@@ -467,6 +472,16 @@ impl Server {
             .get_mut(&session_id)
             .and_then(|s| s.sizes_stale.take());
         if let Some(window) = stale {
+            self.apply_window_sizes(session_id, window);
+        }
+        // In zen mode the focused pane has the whole terminal, whichever it is now: a focus that
+        // moved gives the new one that room and the old one its own back.
+        if let Some(window) = self
+            .sessions
+            .get(&session_id)
+            .filter(|s| s.zen)
+            .map(|s| s.current)
+        {
             self.apply_window_sizes(session_id, window);
         }
         self.sync_popup_size(session_id);
@@ -493,7 +508,7 @@ impl Server {
         let origin = window_origin(session.rows, status_position);
         let visible: Vec<(PaneId, Rect)> = session
             .current_window()
-            .visible_rects()
+            .visible_rects(session.zen)
             .into_iter()
             .map(|(p, r)| (p, Rect::new(r.x, r.y + origin, r.w, r.h)))
             .collect();
@@ -707,11 +722,17 @@ impl Server {
         let focus_rect = visible.iter().find(|(p, _)| *p == focus).map(|(_, r)| *r);
         let mut cursor_override = None;
         if relayout || session.chrome_dirty {
-            let dividers = if window.zoomed {
+            let dividers = if window.shows_alone(session.zen) {
                 Vec::new()
             } else {
                 window.layout.dividers()
             };
+            // A zoomed window has a frame in the colour of the focus, with the word on it, so a
+            // zoom is not taken for a window of one pane.
+            let zoom_frame = window.zoom_frame(session.zen).map(|area| {
+                let line = crate::theme::style(crate::theme::Role::DividerFocus);
+                super::popup::box_strips(area, origin, "zoom", line, line)
+            });
             let rects: Vec<crate::layout::Rect> = visible.iter().map(|(_, r)| *r).collect();
             // With dividers drawn there is a border to colour; a single pane or a zoomed one has none.
             let bordered = if dividers.is_empty() {
@@ -727,6 +748,9 @@ impl Server {
             session
                 .screen
                 .draw_dividers(&dividers, origin, focus_rect, &rects, &bordered, plain);
+            for (x, y, rows) in zoom_frame.iter().flatten() {
+                session.screen.overlay(*x, *y, rows);
+            }
             if let Some(y) = status_row(rows, status_position) {
                 let copy_on = self
                     .panes

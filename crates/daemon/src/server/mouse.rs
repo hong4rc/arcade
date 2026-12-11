@@ -171,7 +171,8 @@ impl Server {
         // A left press on a tab of the status bar shows that window. Nothing else on the bar
         // does anything, and none of it goes to a pane or starts a selection.
         // (A drag that began in a pane goes on being that pane's, also over the bar.)
-        let on_bar = status_row(session.rows, self.config.status_position) == Some(m.y);
+        let on_bar =
+            status_row(session.rows, session.bar(self.config.status_position)) == Some(m.y);
         if on_bar && (matches!(m.kind, MouseKind::Press(_)) || session.drag.is_none()) {
             let target = match m.kind {
                 MouseKind::Press(0) => session
@@ -196,7 +197,7 @@ impl Server {
             }
             return;
         }
-        let origin = window_origin(session.rows, self.config.status_position);
+        let origin = window_origin(session.rows, session.bar(self.config.status_position));
         // While a popup stands, the mouse is its: what is outside it is not reached, and a
         // program in it that asked for the mouse gets the reports, as in a pane.
         let popup_room = self.popup_rooms(session);
@@ -205,7 +206,7 @@ impl Server {
         let hit = match popup_room {
             Some((pane, rect)) => rect.contains(m.x, m.y).then_some((pane, rect)),
             None => window
-                .visible_rects()
+                .visible_rects(session.zen)
                 .into_iter()
                 .map(|(p, r)| (p, Rect::new(r.x, r.y + origin, r.w, r.h)))
                 .find(|(_, r)| r.contains(m.x, m.y)),
@@ -217,7 +218,7 @@ impl Server {
         // starts; a press that is not followed by a drag changes nothing. A zoomed pane has none.
         if matches!(m.kind, MouseKind::Press(0))
             && !locked
-            && !window.zoomed
+            && !window.shows_alone(session.zen)
             && !in_popup
             && m.y >= origin
             && let Some(handle) = window.layout.divider_at(m.x, m.y - origin)
@@ -317,7 +318,7 @@ impl Server {
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return;
         };
-        let origin = window_origin(session.rows, status_position);
+        let origin = window_origin(session.rows, session.bar(status_position));
         let to = if handle.vertical() {
             m.x
         } else {
@@ -530,11 +531,11 @@ impl Server {
         let Some(drag) = session.drag else { return };
         // The drag is over when the pane is not where it began (closed, resized, another window
         // shown), the client is gone, or the pane left copy mode.
-        let origin = window_origin(session.rows, self.config.status_position);
+        let origin = window_origin(session.rows, session.bar(self.config.status_position));
         let in_place = session.client.is_some()
             && session
                 .current_window()
-                .visible_rects()
+                .visible_rects(session.zen)
                 .into_iter()
                 .any(|(p, r)| {
                     p == drag.pane && Rect::new(r.x, r.y + origin, r.w, r.h) == drag.rect

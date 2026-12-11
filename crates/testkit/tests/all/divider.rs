@@ -254,7 +254,12 @@ fn a_zoomed_pane_has_no_dividers_to_press() {
     run(&daemon, "pane.split-right");
     assert!(client.wait_until(WAIT, |c| bars(c, 3) == vec![50]));
     run(&daemon, "pane.zoom");
-    assert!(client.wait_until(WAIT, |c| bars(c, 3).is_empty()));
+    // Only the sides of the zoom's frame are left on the row; the divider is gone.
+    assert!(
+        client.wait_until(WAIT, |c| !bars(c, 3).contains(&50)),
+        "{}",
+        client.screen_text()
+    );
     drag(&mut client, (50, 5), (30, 5));
     settle(&mut client);
     run(&daemon, "pane.zoom");

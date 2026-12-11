@@ -400,7 +400,8 @@ impl Server {
                 };
                 let cwd = moved_cwd.unwrap_or_else(|| destination.cwd.clone());
                 let moved_name = name_of_pane(&self.panes, from, pane, &cwd);
-                let (cols, rows) = window_area(destination.cols, destination.rows, status);
+                let (cols, rows) =
+                    window_area(destination.cols, destination.rows, destination.bar(status));
                 add_window(
                     destination,
                     Window {
@@ -504,7 +505,8 @@ impl Server {
             return Err("that session is gone".to_string());
         };
         if !same {
-            let (cols, rows) = window_area(destination.cols, destination.rows, status);
+            let (cols, rows) =
+                window_area(destination.cols, destination.rows, destination.bar(status));
             moved.layout.set_area(cols, rows);
         }
         let after = match dest {

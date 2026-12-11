@@ -77,6 +77,8 @@ pub enum Command {
     PaneSwapMode,
     PaneSplit(Axis),
     PaneZoom,
+    /// Zen mode: no status bar, and the focused pane alone fills the terminal.
+    PaneZen,
     PaneCopyInfo,
     /// Draw a number over each pane of the window; the key of a number goes to that pane.
     PaneDisplayNumbers,
@@ -160,6 +162,7 @@ const NAMES: &[(&str, Command)] = &[
     ("pane.split-right", Command::PaneSplit(Axis::LeftRight)),
     ("pane.split-down", Command::PaneSplit(Axis::TopBottom)),
     ("pane.zoom", Command::PaneZoom),
+    ("pane.zen", Command::PaneZen),
     ("pane.copy-info", Command::PaneCopyInfo),
     ("pane.display-numbers", Command::PaneDisplayNumbers),
     ("pane.close", Command::PaneClose),

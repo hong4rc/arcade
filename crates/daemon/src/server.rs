@@ -362,13 +362,36 @@ struct Window {
 }
 
 impl Window {
-    /// The room of every pane: the layout's, except that a zoomed pane has the whole window.
-    fn rects(&self) -> Vec<(PaneId, Rect)> {
+    /// The focused pane is drawn alone: the window is zoomed, or the session is in zen mode.
+    fn shows_alone(&self, zen: bool) -> bool {
+        self.zoomed || zen
+    }
+
+    /// Where the frame of a zoomed window goes: around the whole window, when it has room for a
+    /// frame and a pane inside. Zen mode draws none.
+    fn zoom_frame(&self, zen: bool) -> Option<Rect> {
+        let area = self.layout.area();
+        (self.zoomed && !zen && area.w >= 3 && area.h >= 3).then_some(area)
+    }
+
+    /// The room of the focused pane when it is drawn alone: inside the frame of a zoom, else the
+    /// whole window.
+    fn alone_rect(&self, zen: bool) -> Rect {
+        let area = self.layout.area();
+        match self.zoom_frame(zen) {
+            Some(_) => Rect::new(area.x + 1, area.y + 1, area.w - 2, area.h - 2),
+            None => area,
+        }
+    }
+
+    /// The room of every pane: the layout's, except that a pane drawn alone has its own.
+    fn rects(&self, zen: bool) -> Vec<(PaneId, Rect)> {
         let mut rects = self.layout.rects();
-        if self.zoomed {
+        if self.shows_alone(zen) {
+            let alone = self.alone_rect(zen);
             for (pane, rect) in &mut rects {
                 if *pane == self.focus {
-                    *rect = self.layout.area();
+                    *rect = alone;
                 }
             }
         }
@@ -376,9 +399,9 @@ impl Window {
     }
 
     /// The panes that show, with their rooms.
-    fn visible_rects(&self) -> Vec<(PaneId, Rect)> {
-        if self.zoomed {
-            vec![(self.focus, self.layout.area())]
+    fn visible_rects(&self, zen: bool) -> Vec<(PaneId, Rect)> {
+        if self.shows_alone(zen) {
+            vec![(self.focus, self.alone_rect(zen))]
         } else {
             self.layout.rects()
         }
@@ -543,6 +566,9 @@ struct Session {
     tree: Option<crate::tree::Tree>,
     /// The host terminal has the focus, as its focus reports say (it has, when a client attaches).
     host_focused: bool,
+    /// Zen mode (`pane.zen`): no status bar, and the focused pane of the window shown fills the
+    /// whole terminal, with no divider and no frame.
+    zen: bool,
     /// When the last BEL went to the attached client, and when the one that waited is due.
     last_bell: Option<Instant>,
     bell_due: Option<Instant>,
@@ -663,6 +689,7 @@ impl Session {
             sizes_stale: None,
             tree: None,
             host_focused: true,
+            zen: false,
             last_bell: None,
             bell_due: None,
             jump_candidate: None,
@@ -675,6 +702,15 @@ impl Session {
 
     fn window(&self, id: u64) -> Option<&Window> {
         self.windows.iter().find(|w| w.id == id)
+    }
+
+    /// Where its status bar is: nowhere in zen mode, else where the configuration puts it.
+    fn bar(&self, configured: StatusPosition) -> StatusPosition {
+        if self.zen {
+            StatusPosition::Off
+        } else {
+            configured
+        }
     }
 
     fn window_mut(&mut self, id: u64) -> Option<&mut Window> {
@@ -2058,10 +2094,11 @@ impl Server {
     /// The client's terminal has this size: every window is laid out again for it.
     fn resize_session(&mut self, session_id: u64, cols: u16, rows: u16) {
         let (cols, rows) = (cols.max(1), rows.max(1));
-        let (area_cols, area_rows) = window_area(cols, rows, self.config.status_position);
+        let configured = self.config.status_position;
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return;
         };
+        let (area_cols, area_rows) = window_area(cols, rows, session.bar(configured));
         session.cols = cols;
         session.rows = rows;
         for window in &mut session.windows {
@@ -2083,7 +2120,7 @@ impl Server {
             .get(&session_id)
             .and_then(|s| s.window(window_id))
         {
-            Some(window) => window.rects(),
+            Some(window) => window.rects(self.sessions[&session_id].zen),
             None => return,
         };
         for (pane_id, rect) in rects {

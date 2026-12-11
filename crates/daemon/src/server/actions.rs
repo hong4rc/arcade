@@ -415,6 +415,7 @@ impl Server {
             Command::WindowBroadcast => self.toggle_broadcast(ctx),
             Command::PaneSplit(axis) => self.split_pane(ctx, axis),
             Command::PaneZoom => self.zoom_pane(ctx),
+            Command::PaneZen => self.toggle_zen(ctx.session),
             Command::PaneCopyInfo => self.copy_pane_info(ctx),
             Command::PaneDisplayNumbers => self.display_pane_numbers(ctx.session),
             Command::PaneClose => {
@@ -1245,7 +1246,7 @@ impl Server {
         let Some(destination) = self.sessions.get_mut(&target) else {
             return Err("no such session".to_string());
         };
-        let (cols, rows) = window_area(destination.cols, destination.rows, status);
+        let (cols, rows) = window_area(destination.cols, destination.rows, destination.bar(status));
         window.layout.set_area(cols, rows);
         add_window(destination, window, base_index, renumber);
         destination.chrome_dirty = true;
@@ -1662,7 +1663,11 @@ impl Server {
         if window.layout.len() < 2 {
             return Err("only one pane in this window".to_string());
         }
-        let (cols, rows) = window_area(session.cols, session.rows, self.config.status_position);
+        let (cols, rows) = window_area(
+            session.cols,
+            session.rows,
+            session.bar(self.config.status_position),
+        );
         let cwd = self
             .pane_directory(ctx.pane)
             .unwrap_or_else(|_| session.cwd.clone());
@@ -1826,6 +1831,21 @@ impl Server {
         Ok(String::new())
     }
 
+    /// `pane.zen`: the status bar goes and the focused pane fills the terminal, or everything
+    /// comes back. It belongs to the session, so another window shown is in zen mode too.
+    fn toggle_zen(&mut self, session_id: u64) -> Result<String, String> {
+        let session = self
+            .sessions
+            .get_mut(&session_id)
+            .ok_or_else(|| "no such session".to_string())?;
+        session.zen = !session.zen;
+        session.bar_cache = None;
+        let (cols, rows) = (session.cols, session.rows);
+        // The windows have one row more, or one less: every pane is laid out again.
+        self.resize_session(session_id, cols, rows);
+        Ok(String::new())
+    }
+
     // ---- Windows ----
 
     /// The directory of the shell of a pane now, or why the system did not say.
@@ -1881,7 +1901,11 @@ impl Server {
             .sessions
             .get(&ctx.session)
             .ok_or_else(|| "no such session".to_string())?;
-        let (cols, rows) = window_area(session.cols, session.rows, self.config.status_position);
+        let (cols, rows) = window_area(
+            session.cols,
+            session.rows,
+            session.bar(self.config.status_position),
+        );
         let cwd = given
             .or_else(|| read.clone().and_then(Result::ok))
             .unwrap_or_else(|| session.cwd.clone());

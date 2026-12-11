@@ -185,12 +185,25 @@ fn zooming_fills_the_window_and_gives_the_old_layout_back() {
     run(&daemon, "pane.split-right");
     client.type_line("echo right-pane-marker");
     wait_in(&mut client, (51, 0, 50, 30), "right-pane-marker");
+    let plain = client.style_at(2, 50);
     run(&daemon, "pane.zoom");
     client.type_line("stty size");
-    wait_in(&mut client, (0, 0, 101, 30), "30 101");
-    // The other pane is out of sight, and there is no divider.
-    let area = client.region(0, 0, 101, 30);
-    assert!(area.iter().all(|r| !r.contains('│')), "{area:?}");
+    // The zoomed pane has the window inside a frame that says so.
+    wait_in(&mut client, (1, 1, 99, 28), "28 99");
+    let top = client.region(0, 0, 101, 1).remove(0);
+    assert!(top.starts_with("┌ zoom ─"), "{top}");
+    assert!(top.ends_with('┐'), "{top}");
+    let bottom = client.region(0, 29, 101, 1).remove(0);
+    assert!(bottom.starts_with('└') && bottom.ends_with('┘'), "{bottom}");
+    for x in [0, 100] {
+        let side = client.region(x, 1, 1, 28);
+        assert!(side.iter().all(|r| r == "│"), "{x}: {side:?}");
+    }
+    // In the colour of the focus, not of a plain divider.
+    assert_ne!(client.style_at(10, 0), plain);
+    // The other pane is out of sight, and there is no divider through the window.
+    let inside = client.region(1, 1, 99, 28);
+    assert!(inside.iter().all(|r| !r.contains('│')), "{inside:?}");
     run(&daemon, "pane.zoom");
     client.type_line("stty size");
     wait_in(&mut client, (51, 0, 50, 30), "30 50");
@@ -571,4 +584,73 @@ fn equals_evens_out_panes_after_their_sizes_were_pushed_apart() {
         "{}",
         client.screen_text()
     );
+}
+
+const PREFIX: &[u8] = b"\x1b[109;5u";
+
+/// Zen mode (prefix then `Z`): the status bar goes and the focused pane fills the whole terminal,
+/// with no divider and no frame, whichever pane has the focus; the same key brings everything
+/// back as it was.
+#[test]
+fn zen_mode_gives_the_focused_pane_the_whole_terminal_and_gives_it_all_back() {
+    let daemon = TestDaemon::start();
+    let mut client = client_with_shell(&daemon);
+    let session_name = client
+        .status_row()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    run(&daemon, "pane.split-right");
+    client.type_line("echo right-pane-marker");
+    wait_in(&mut client, (51, 0, 50, 30), "right-pane-marker");
+    client.send(PREFIX);
+    client.send(b"Z");
+    client.type_line("clear; stty size");
+    wait_in(&mut client, (0, 0, 101, 31), "31 101");
+    let screen = client.screen_text();
+    assert!(!screen.contains('│'), "{screen}");
+    assert!(!screen.contains(&session_name), "{screen}");
+    // Another pane that takes the focus has the whole terminal too.
+    run(&daemon, "pane.focus-left");
+    client.type_line("clear; echo left-$((20+1)); stty size");
+    wait_in(&mut client, (0, 0, 101, 31), "left-21");
+    wait_in(&mut client, (0, 0, 101, 31), "31 101");
+    // A zoom in zen mode draws no frame either.
+    run(&daemon, "pane.zoom");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !client.screen_text().contains("zoom"),
+        "{}",
+        client.screen_text()
+    );
+    run(&daemon, "pane.zoom");
+    // Out of zen mode: the bar, the divider and the sizes are back.
+    client.send(PREFIX);
+    client.send(b"Z");
+    assert!(
+        client.wait_until(WAIT, |c| c.status_row().contains(&session_name)),
+        "{}",
+        client.screen_text()
+    );
+    client.type_line("stty size");
+    wait_in(&mut client, (0, 0, 50, 30), "30 50");
+    let divider = client.region(50, 0, 1, 30);
+    assert!(divider.iter().all(|r| r == "│"), "{divider:?}");
+}
+
+/// Zen mode belongs to the session: a window with one pane gets the bar's row too, and a window
+/// made in zen mode is in it.
+#[test]
+fn zen_mode_holds_for_every_window_of_the_session() {
+    let daemon = TestDaemon::start();
+    let mut client = client_with_shell(&daemon);
+    run(&daemon, "pane.zen");
+    client.type_line("clear; stty size");
+    wait_in(&mut client, (0, 0, 101, 31), "31 101");
+    run(&daemon, "window.new");
+    client.wait_for_prompt().unwrap();
+    client.type_line("clear; echo new-$((2+3)); stty size");
+    wait_in(&mut client, (0, 0, 101, 31), "new-5");
+    wait_in(&mut client, (0, 0, 101, 31), "31 101");
 }

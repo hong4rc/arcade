@@ -27,6 +27,7 @@ const PART_NOTICE: u8 = 6;
 const PART_PANE_KEPT: u8 = 7;
 const PART_BUFFER: u8 = 8;
 const PART_WINDOW_KEPT: u8 = 9;
+const PART_SESSION_KEPT: u8 = 10;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
@@ -67,6 +68,8 @@ pub struct SessionRecord {
     pub rows: u16,
     pub last_used: u64,
     pub windows: Vec<WindowRecord>,
+    /// Zen mode (`pane.zen`), in a part of its own: an older snapshot has none, and reads as off.
+    pub zen: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -312,6 +315,10 @@ impl Snapshot {
                 write_shape(o, &w.layout);
             });
             part(&mut file, PART_SESSION, &o);
+            let mut o = Out::default();
+            o.u64(s.id);
+            o.bool(s.zen);
+            part(&mut file, PART_SESSION_KEPT, &o);
             for w in &s.windows {
                 let mut o = Out::default();
                 o.u64(w.id);
@@ -532,6 +539,7 @@ impl Snapshot {
         let mut terminals: Vec<(u64, Option<TerminalRecord>)> = Vec::new();
         let mut kept: Vec<PaneKept> = Vec::new();
         let mut windows_kept: Vec<(u64, bool)> = Vec::new();
+        let mut sessions_kept: Vec<(u64, bool)> = Vec::new();
         let mut clients = Vec::new();
         let mut notices = Vec::new();
         let mut buffers = Vec::new();
@@ -560,6 +568,12 @@ impl Snapshot {
                     i.done()?;
                     windows_kept.push((id, broadcast));
                 }
+                PART_SESSION_KEPT => {
+                    let id = i.u64()?;
+                    let zen = i.bool()?;
+                    i.done()?;
+                    sessions_kept.push((id, zen));
+                }
                 PART_CLIENT => clients.push(read_client(&mut i)?),
                 PART_NOTICE => notices.push(read_notice(&mut i)?),
                 PART_BUFFER => buffers.push(read_buffer(&mut i)?),
@@ -587,6 +601,11 @@ impl Snapshot {
                 for w in s.windows.iter_mut().filter(|w| w.id == id) {
                     w.broadcast = broadcast;
                 }
+            }
+        }
+        for (id, zen) in sessions_kept {
+            for s in sessions.iter_mut().filter(|s| s.id == id) {
+                s.zen = zen;
             }
         }
         snapshot.sessions = sessions;
@@ -658,6 +677,7 @@ fn read_session(i: &mut In<'_>) -> Read<SessionRecord> {
                 layout: read_shape(i, 0)?,
             })
         })?,
+        zen: false,
     };
     i.done()?;
     Ok(s)
@@ -793,6 +813,7 @@ mod tests {
                 cols: 120,
                 rows: 40,
                 last_used: 11,
+                zen: true,
                 windows: vec![WindowRecord {
                     id: 2,
                     number: 1,
@@ -918,6 +939,30 @@ mod tests {
         assert!(old.len() < bytes.len());
         let mut expected = s.clone();
         expected.sessions[0].windows[0].broadcast = false;
+        assert_eq!(Snapshot::decode(&old).unwrap(), expected);
+    }
+
+    /// A snapshot written before sessions had zen mode has no part for it: every session is read
+    /// back with zen mode off, and nothing else is lost.
+    #[test]
+    fn a_snapshot_without_the_zen_part_reads_with_zen_mode_off() {
+        let s = sample();
+        assert!(s.sessions[0].zen);
+        let bytes = s.encode();
+        let mut old = bytes[..MAGIC.len() + 4].to_vec();
+        let mut at = old.len();
+        while at < bytes.len() {
+            let tag = bytes[at];
+            let len = u64::from_le_bytes(bytes[at + 1..at + 9].try_into().unwrap()) as usize;
+            let end = at + 9 + len;
+            if tag != PART_SESSION_KEPT {
+                old.extend_from_slice(&bytes[at..end]);
+            }
+            at = end;
+        }
+        assert!(old.len() < bytes.len());
+        let mut expected = s.clone();
+        expected.sessions[0].zen = false;
         assert_eq!(Snapshot::decode(&old).unwrap(), expected);
     }
 

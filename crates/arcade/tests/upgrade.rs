@@ -179,7 +179,9 @@ fn type_until_row_starting(host: &mut PtyHost, line: &str, prefix: &str) {
     for _ in 0..6 {
         host.type_line(line);
         if host.wait_until(Duration::from_secs(2), |h| {
-            h.screen_text().lines().any(|l| l.starts_with(prefix))
+            h.screen_text()
+                .lines()
+                .any(|l| l.trim_start_matches('│').starts_with(prefix))
         }) {
             return;
         }
@@ -187,10 +189,13 @@ fn type_until_row_starting(host: &mut PtyHost, line: &str, prefix: &str) {
     panic!("no row starts with {prefix:?}:\n{}", host.screen_text());
 }
 
-/// Wait until a row of the screen starts with `prefix` (a row is matched whole by `wait_for_row`).
+/// Wait until a row of the screen starts with `prefix` (a row is matched whole by `wait_for_row`);
+/// the side of a zoom's frame before it does not count.
 fn wait_for_row_starting(host: &mut PtyHost, prefix: &str) {
     let found = host.wait_until(WAIT, |h| {
-        h.screen_text().lines().any(|l| l.starts_with(prefix))
+        h.screen_text()
+            .lines()
+            .any(|l| l.trim_start_matches('│').starts_with(prefix))
     });
     assert!(
         found,

@@ -77,7 +77,7 @@ impl Server {
         }
         let window = session.current_window();
         window
-            .visible_rects()
+            .visible_rects(session.zen)
             .into_iter()
             .map(|(pane, _)| pane)
             .chain(window.shown_popup().map(|p| p.pane))

@@ -93,39 +93,56 @@ impl Popup {
     /// What to lay over the screen for the frame, with the window's top at row `origin`: the
     /// strips of the top and bottom edges and of the two sides, as `(x, y, rows)`.
     pub fn frame(&self, area: Rect, origin: u16) -> Vec<(u16, u16, Vec<Vec<arcade_term::Cell>>)> {
-        let o = self.outer(area);
-        if o.w < LEAST || o.h < LEAST {
-            return Vec::new();
-        }
-        let line = theme::style(Role::PickerFrame);
-        let side = |symbol: Symbol| text_cells(theme::symbol(symbol), line);
-        let across = usize::from(o.w) - 2;
-        let mut top = side(Symbol::PickerTopLeft);
-        let title: String = self.title.chars().take(across.saturating_sub(2)).collect();
-        let mut used = 0;
-        if !title.is_empty() {
-            let cells = text_cells(&format!(" {title} "), theme::style(Role::PickerTitle));
-            used = cells.len().min(across);
-            top.extend(cells.into_iter().take(across));
-        }
-        for _ in used..across {
-            top.extend(side(Symbol::PickerHorizontal));
-        }
-        top.extend(side(Symbol::PickerTopRight));
-        let mut bottom = side(Symbol::PickerBottomLeft);
-        for _ in 0..across {
-            bottom.extend(side(Symbol::PickerHorizontal));
-        }
-        bottom.extend(side(Symbol::PickerBottomRight));
-        let middle = usize::from(o.h) - 2;
-        let bar = side(Symbol::PickerVertical);
-        vec![
-            (o.x, o.y + origin, vec![top]),
-            (o.x, o.y + origin + o.h - 1, vec![bottom]),
-            (o.x, o.y + origin + 1, vec![bar.clone(); middle]),
-            (o.x + o.w - 1, o.y + origin + 1, vec![bar; middle]),
-        ]
+        box_strips(
+            self.outer(area),
+            origin,
+            &self.title,
+            theme::style(Role::PickerFrame),
+            theme::style(Role::PickerTitle),
+        )
     }
+}
+
+/// What to lay over the screen for a frame on the edge of `o`, with the window's top at row
+/// `origin` and `title` on the top edge: the strips of the top and bottom edges and of the two
+/// sides, as `(x, y, rows)`. Nothing when `o` has no room for a frame.
+pub(super) fn box_strips(
+    o: Rect,
+    origin: u16,
+    title: &str,
+    line: arcade_term::Style,
+    title_style: arcade_term::Style,
+) -> Vec<(u16, u16, Vec<Vec<arcade_term::Cell>>)> {
+    if o.w < LEAST || o.h < LEAST {
+        return Vec::new();
+    }
+    let side = |symbol: Symbol| text_cells(theme::symbol(symbol), line);
+    let across = usize::from(o.w) - 2;
+    let mut top = side(Symbol::PickerTopLeft);
+    let title: String = title.chars().take(across.saturating_sub(2)).collect();
+    let mut used = 0;
+    if !title.is_empty() {
+        let cells = text_cells(&format!(" {title} "), title_style);
+        used = cells.len().min(across);
+        top.extend(cells.into_iter().take(across));
+    }
+    for _ in used..across {
+        top.extend(side(Symbol::PickerHorizontal));
+    }
+    top.extend(side(Symbol::PickerTopRight));
+    let mut bottom = side(Symbol::PickerBottomLeft);
+    for _ in 0..across {
+        bottom.extend(side(Symbol::PickerHorizontal));
+    }
+    bottom.extend(side(Symbol::PickerBottomRight));
+    let middle = usize::from(o.h) - 2;
+    let bar = side(Symbol::PickerVertical);
+    vec![
+        (o.x, o.y + origin, vec![top]),
+        (o.x, o.y + origin + o.h - 1, vec![bottom]),
+        (o.x, o.y + origin + 1, vec![bar.clone(); middle]),
+        (o.x + o.w - 1, o.y + origin + 1, vec![bar; middle]),
+    ]
 }
 
 impl Server {
@@ -355,7 +372,7 @@ impl Server {
     pub(super) fn popup_rooms(&self, session: &Session) -> Option<(PaneId, Rect)> {
         let window = session.current_window();
         let popup = window.shown_popup()?;
-        let origin = window_origin(session.rows, self.config.status_position);
+        let origin = window_origin(session.rows, session.bar(self.config.status_position));
         let inner = popup.inner(window.layout.area());
         Some((
             popup.pane,

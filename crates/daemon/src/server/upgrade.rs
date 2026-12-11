@@ -387,6 +387,7 @@ impl Server {
                 cols: s.cols,
                 rows: s.rows,
                 last_used: s.last_used,
+                zen: s.zen,
                 windows: s
                     .windows
                     .iter()
@@ -723,6 +724,7 @@ impl Server {
                 s.last_used,
             );
             session.last_window = s.last_window;
+            session.zen = s.zen;
             self.sessions.insert(s.id, session);
             built.sessions += 1;
         }
