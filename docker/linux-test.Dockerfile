@@ -14,6 +14,11 @@ RUN rustup toolchain install 1.98.0 --profile minimal --component rustfmt,clippy
 COPY scripts/fetch-zig.sh /opt/fetch-zig/scripts/fetch-zig.sh
 RUN ARCADE_TOOLS_DIR=/opt/tools sh /opt/fetch-zig/scripts/fetch-zig.sh
 
+# The test runner, also in /opt/tools so the macOS one in the mounted .tools directory is left
+# alone; scripts/test-linux.sh points scripts/test.sh at it.
+COPY scripts/fetch-nextest.sh /opt/fetch-nextest/scripts/fetch-nextest.sh
+RUN ARCADE_TOOLS_DIR=/opt/tools sh /opt/fetch-nextest/scripts/fetch-nextest.sh
+
 # Cargo's environment settings in .cargo/config.toml point ZIG at the mounted .tools directory;
 # a variable that is already set wins.
 ENV ZIG=/opt/tools/zig/zig \

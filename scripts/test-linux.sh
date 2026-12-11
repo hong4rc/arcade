@@ -14,4 +14,4 @@ exec docker run --rm -t \
   -v arcade-linux-target:/cache/target \
   -v arcade-linux-cargo:/usr/local/cargo/registry \
   arcade-linux-test \
-  sh -c 'cargo test --workspace && cargo fmt --all --check && cargo lint'
+  sh -c 'ARCADE_TOOLS_DIR=/opt/tools ./scripts/test.sh && cargo fmt --all --check && cargo lint'

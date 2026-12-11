@@ -34,7 +34,7 @@ CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && fail "tag $TAG already exists here"
 REMOTE_TAG=$(git ls-remote --tags origin "refs/tags/$TAG") || fail "cannot reach the remote"
 [ -z "$REMOTE_TAG" ] || fail "tag $TAG already exists on the remote"
-cargo test --workspace
+./scripts/test.sh
 cargo fmt --all --check
 cargo lint
 if [ "$SKIP_LINUX" = 0 ]; then
